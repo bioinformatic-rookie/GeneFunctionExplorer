@@ -1,0 +1,13 @@
+services:
+  web:
+    build: .
+    image: gene-function-explorer:latest
+    container_name: gene-function-explorer
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Asia/Shanghai
+      # - PORT=8000
+      # - WEB_THREADS=8
+      # - WEB_TIMEOUT=300
+    restart: unless-stopped

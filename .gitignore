@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.Python
+
+# 打包产物
+GeneFunctionExplorer.zip
+dist/
+build/
+
+# 临时 / 预览
+.dsh-office-*
+*.tmp
+*.log
+
+# 内部文档（如不希望公开，可保留此忽略；需要公开时删除对应行）
+工作流程.docx
+工具需求规格_Prompt.md
+
+# 操作系统
+.DS_Store
+Thumbs.db
+desktop.ini
