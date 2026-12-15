@@ -6,6 +6,7 @@
 [![Flask](https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#贡献)
+[![CI](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml/badge.svg)](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml)
 
 ![GeneFunctionExplorer 首页](docs/screenshots/01-home.png)
 
