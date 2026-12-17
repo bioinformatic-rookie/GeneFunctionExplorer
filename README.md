@@ -7,6 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#贡献)
 [![CI](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml/badge.svg)](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-v1.2-0062a3)](CHANGELOG.md)
 
 ![GeneFunctionExplorer 首页](docs/screenshots/01-home.png)
 
@@ -31,6 +32,7 @@ Ensembl canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，�
 - [常见问题](#常见问题)
 - [文档与手册](#文档与手册)
 - [贡献](#贡献)
+- [更新日志](CHANGELOG.md)
 - [许可](#许可)
 
 ## 主要功能
@@ -163,13 +165,20 @@ GeneFunctionExplorer/
 ├── test_local.py             # 联网端到端测试脚本
 ├── tests/
 │   └── test_smoke.py         # 离线冒烟测试（CI 使用）
+├── .github/
+│   └── workflows/ci.yml      # GitHub Actions CI
 ├── templates/index.html      # 单页前端
 ├── static/
 │   ├── style.css             # 主题样式
 │   └── app.js                # 前端交互逻辑
 ├── examples/sample_genes.txt # 测试示例：BRCA2 / TP53 / EGFR
+├── data/                     # 运行时任务数据（断点续传/离线缓存，gitignored）
+├── CHANGELOG.md              # 更新日志
+├── CONTRIBUTING.md           # 贡献指南
+├── LICENSE                   # MIT 许可
 └── docs/
     ├── 使用手册.docx          # 用户手册（含截图）
+    ├── README.md             # 手册/截图生成说明
     ├── screenshots/          # 界面截图
     ├── build_manual.py       # 手册生成脚本
     ├── make_screenshots.mjs  # 截图自动化脚本
@@ -191,7 +200,8 @@ GeneFunctionExplorer/
 - **访问控制**：本工具无登录，公开部署前建议在 nginx 加 `auth_basic`（见 `deploy/nginx.conf`）
   或放在内网 / VPN。
 - **EBI 公平使用**：InterProScan 有公共限流，共享 IP 可能被临时封锁。
-- **数据与隐私**：不落盘；所有任务仅存于内存，进程重启即清空。
+- **数据与持久化**：任务与结果会写入本地 `data/jobs/`（用于断点续传 / 离线缓存），进程重启后可恢复；
+  多实例部署需要共享存储，或把 `JOB_STORE` 换成 Redis。
 - **水平扩展**：若需多实例，要把 `JOB_STORE` 换成 Redis，并把 InterPro 轮询改为独立 worker。
 
 ## 测试
@@ -202,7 +212,8 @@ GeneFunctionExplorer/
 python -m unittest discover -s tests -v
 ```
 
-覆盖：健康检查、首页渲染、物种分类列表、手册下载、错误任务 404、邮箱校验、基因列表解析等。
+覆盖：健康检查、首页渲染、物种分类列表、物种示例、任务列表/控制 404、手册下载、邮箱校验、
+基因列表解析、InterPro TSV 解析等（共 15 项，不依赖外网）。
 
 ### 联网端到端测试
 
@@ -225,7 +236,13 @@ Excel 列序正确，两个 FASTA 各 3 条序列。
 - **结构域验证提示需要真实邮箱？** EBI 会拒绝 `example.com` 等测试域名，请填写真实邮箱。
 - **为什么一直显示「排队中」？** InterProScan 是 EBI 公共共享服务，高峰排队可达数十分钟；
   期间已先显示 Ensembl 预计算注释，完成后自动替换。
-- **任务数据会保存吗？** 不会。任务只存在内存，重启服务即清空。
+- **任务数据会保存吗？** 会。任务与结果保存在本地 `data/jobs/`，关闭后重新打开可在「已保存的任务」中继续；
+  删除该目录即清空所有任务。
+- **如何切换界面语言？** 右上角「EN / 中文」按钮一键切换。
+- **选完基因组后不知道基因 ID 样式？** 查询框会自动展示该基因组的示例 ID，照着格式填即可。
+- **如何暂停 / 继续 / 中断任务？** 运行中结果区上方有「暂停 / 中断」按钮；暂停后可「继续」，
+  中断会保留已完成结果并可导出。
+- **大批量查询太慢？** v1.2 起并发处理并自动限速，1450 个基因通常在数分钟内完成，且支持断点续传。
 
 ## 文档与手册
 
