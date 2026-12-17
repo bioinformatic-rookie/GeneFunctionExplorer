@@ -1,6 +1,6 @@
 /* ===========================================================================
    GeneFunctionExplorer —— 前端逻辑（原生 JavaScript，无构建链）
-   v1.2：国际化（中/英）、基因示例提示、任务暂停/继续/中断、断点续传
+   v1.4：国际化、基因示例、并发提速、断点续传、测速/ETA、归类总结、知识注释、重试、自动打开浏览器
    =========================================================================== */
 
 (function () {
@@ -38,7 +38,7 @@
       "nav.tool": "分析工具", "nav.workflow": "工作流程", "nav.help": "使用说明", "nav.manual": "使用手册",
       "crumb.home": "首页", "crumb.title": "基因功能注释与结构域验证",
       "hero.title": "基因功能注释 · 序列获取 · 结构域验证",
-      "hero.lead": "输入基因组版本与基因列表，工具会自动检索每个基因 canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，汇成可筛选表格，并支持 Excel / FASTA 导出；勾选基因后还可提交 InterProScan 做结构域验证。",
+      "hero.lead": "输入基因组版本与基因列表，自动检索每个基因 canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，汇成可筛选表格并支持 Excel / FASTA 导出、结果归类总结与实时测速；勾选基因可提交 InterProScan 结构域验证，并用 UniProt / InterPro / NCBI 做知识注释与文献汇总；大批量任务并发处理、可暂停续传。",
       "hero.start": "开始使用", "hero.manual": "下载使用手册（DOCX）",
       "wf.title": "工作流程",
       "wf.s1t": "选择基因组", "wf.s1p": "按分类树选择物种（脊椎动物、植物、真菌、后生动物、原生生物、细菌），支持中文名 / 拉丁名搜索。",
@@ -67,7 +67,7 @@
       "help.q4": "结构域验证为什么需要真实邮箱？", "help.a4": "InterProScan 由 EBI 提供，提交时必须携带邮箱用于任务通知；example.com 等测试域名会被 EBI 拒绝。",
       "help.q5": "数据来源与引用", "help.a5": "基因与注释数据来自 Ensembl REST API；结构域验证来自 InterProScan（EBI）。本工具仅供科研参考。",
       "help.manual": "下载完整使用手册（DOCX，含截图）",
-      "footer.tag": "本地单机 Web 工具 · v1.2", "footer.data": "数据来源", "footer.docs": "文档",
+      "footer.tag": "本地单机 Web 工具 · v1.4", "footer.data": "数据来源", "footer.docs": "文档",
       "footer.manual": "使用手册（DOCX）", "footer.note": "数据来自 Ensembl 与 InterPro/EBI 公共接口，仅供科研参考。",
       "st.needSpecies": "请先选择基因组版本", "st.needGenes": "请输入基因 ID",
       "st.submitted": "已提交 {0} 个基因，处理中…", "st.progress": "处理中… 已处理 {0} / {1}",
@@ -82,7 +82,7 @@
       "nav.tool": "Analysis", "nav.workflow": "Workflow", "nav.help": "Help", "nav.manual": "Manual",
       "crumb.home": "Home", "crumb.title": "Gene Function Annotation & Domain Validation",
       "hero.title": "Gene annotation · sequence retrieval · domain validation",
-      "hero.lead": "Enter a genome version and a list of genes. The tool fetches each gene's canonical transcript, Pfam / PANTHER annotations, cDNA and protein lengths into a filterable table, supports Excel / FASTA export, and can submit InterProScan for domain validation.",
+      "hero.lead": "Enter a genome version and a list of genes. The tool fetches each gene's canonical transcript, Pfam / PANTHER annotations, cDNA and protein lengths into a filterable table with Excel / FASTA export, classification summaries and live speed/ETA. Select genes for InterProScan domain validation and enrich results with knowledge annotation and literature from UniProt / InterPro / NCBI. Large batches run concurrently and can be paused or resumed.",
       "hero.start": "Get started", "hero.manual": "Download manual (DOCX)",
       "wf.title": "Workflow",
       "wf.s1t": "Select a genome", "wf.s1p": "Choose a species via a category tree (vertebrates, plants, fungi, metazoa, protists, bacteria), with common/latin name search.",
@@ -111,7 +111,7 @@
       "help.q4": "Why does domain validation need a real email?", "help.a4": "InterProScan is provided by EBI and requires an email for job notifications; test domains like example.com are rejected.",
       "help.q5": "Data sources & citation", "help.a5": "Gene and annotation data come from the Ensembl REST API; domain validation comes from InterProScan (EBI). For research use only.",
       "help.manual": "Download the full manual (DOCX, with screenshots)",
-      "footer.tag": "Local web tool · v1.2", "footer.data": "Data sources", "footer.docs": "Docs",
+      "footer.tag": "Local web tool · v1.4", "footer.data": "Data sources", "footer.docs": "Docs",
       "footer.manual": "Manual (DOCX)", "footer.note": "Data from Ensembl and InterPro/EBI public APIs; for research use only.",
       "st.needSpecies": "Please select a genome version first", "st.needGenes": "Please enter gene IDs",
       "st.submitted": "Submitted {0} genes, processing…", "st.progress": "Processing… {0} / {1} done",
@@ -157,8 +157,24 @@
     "knowledge.loaded": "Processed {0} / {1} genes (UniProt / InterPro / NCBI)",
   });
 
-  Object.assign(I18N.zh, { "st.manual": "重试 {0} 次仍失败，请人工查找：{1}" });
-  Object.assign(I18N.en, { "st.manual": "Failed after {0} attempts; manual lookup needed: {1}" });
+  Object.assign(I18N.zh, {
+    "st.manual": "重试 {0} 次仍失败，请人工查找：{1}",
+    "help.q6": "知识注释与归类总结怎么用？",
+    "help.a6": "运行完成后会自动生成归类总结（按 Pfam / PANTHER 分组，可导出 Excel）；点击「生成知识注释」会用结果里的 Pfam / PANTHER 注释到 InterPro 查询结构域名称、描述与文献（UniProt / NCBI 有记录时一并补充），可导出文本。",
+    "help.q7": "失败的基因会重试吗？",
+    "help.a7": "会。完成后只对失败基因自动重试，成功结果保留；每个基因最多尝试 5 次，并提示「正在重试失败的基因」。5 次仍失败会提示需人工查找，并写入可下载的技术报告。",
+    "help.q8": "桌面快捷方式与自动打开浏览器",
+    "help.a8": "运行 create_desktop_shortcut.ps1 可在桌面创建带图标的快捷方式；双击后启动服务并自动在浏览器打开 http://127.0.0.1:5000（可用环境变量 GFE_OPEN_BROWSER=0 关闭自动打开）。",
+  });
+  Object.assign(I18N.en, {
+    "st.manual": "Failed after {0} attempts; manual lookup needed: {1}",
+    "help.q6": "How do I use knowledge annotation and classification summary?",
+    "help.a6": "After completion a classification summary is generated automatically (grouped by Pfam / PANTHER, exportable as Excel). Click 'Generate knowledge annotation' to query InterPro using the result's Pfam / PANTHER annotations for domain names, descriptions and literature (plus UniProt / NCBI when available); the table and summary can be exported as text.",
+    "help.q7": "Are failed genes retried?",
+    "help.a7": "Yes. Only failed genes are retried automatically; successful results are kept. Each gene is attempted up to 5 times, with the message 'Retrying failed genes'. After 5 failures the gene is flagged for manual lookup and a downloadable technical report is generated.",
+    "help.q8": "Desktop shortcut and auto-open browser",
+    "help.a8": "Run create_desktop_shortcut.ps1 to create a desktop shortcut with an icon. Double-clicking it starts the server and automatically opens http://127.0.0.1:5000 in your browser (set GFE_OPEN_BROWSER=0 to disable).",
+  });
 
   function t(key, ...args) {
     let s = (I18N[LANG] && I18N[LANG][key]) || I18N.zh[key] || key;

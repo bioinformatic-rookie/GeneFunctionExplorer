@@ -9,6 +9,8 @@
 - **双击图标自动打开浏览器**：启动后自动打开 http://127.0.0.1:5000（可用 GFE_OPEN_BROWSER=0 关闭）。
 - InterPro metadata 解析增强：支持 name 为对象、description 为对象数组、literature 字典、wikipedia 摘要。
 - 修复 InterPro 临时失败被永久缓存的问题：失败不缓存、重试 3 次；InterPro 不可用时用结果里的 Pfam 名称回退显示。
+- 文档同步：README、页面内「使用说明与常见问题」/简介、使用手册 DOCX 更新到 v1.4
+  （新增「知识注释与归类总结」「断点续传、任务控制与失败重试」章节与 FAQ）。
 
 ## v1.3 — 2026-12-18
 

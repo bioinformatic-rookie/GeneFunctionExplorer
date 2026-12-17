@@ -39,7 +39,7 @@
       <span class="crumb" data-i18n="crumb.home">首页</span>
       <span class="crumb-sep">/</span>
       <span class="crumb current" data-i18n="crumb.title">基因功能注释与结构域验证</span>
-      <span class="version-badge">v1.2</span>
+      <span class="version-badge">v1.4</span>
     </div>
   </div>
 
@@ -48,7 +48,7 @@
       <div class="hero-inner">
         <h1 data-i18n="hero.title">基因功能注释 · 序列获取 · 结构域验证</h1>
         <p class="lead" data-i18n="hero.lead">
-          输入基因组版本与基因列表，工具会自动检索每个基因 canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，汇成可筛选表格，并支持 Excel / FASTA 导出；勾选基因后还可提交 InterProScan 做结构域验证。
+          输入基因组版本与基因列表，自动检索每个基因 canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，汇成可筛选表格并支持 Excel / FASTA 导出、结果归类总结与实时测速；勾选基因可提交 InterProScan 结构域验证，并用 UniProt / InterPro / NCBI 做知识注释与文献汇总；大批量任务并发处理、可暂停续传。
         </p>
         <div class="hero-badges">
           <span class="badge">Ensembl REST API</span>
@@ -357,6 +357,18 @@
             <summary data-i18n="help.q5">数据来源与引用</summary>
             <p data-i18n="help.a5">基因与注释数据来自 Ensembl REST API；结构域验证来自 InterProScan（EBI）。本工具仅供科研参考。</p>
           </details>
+          <details>
+            <summary data-i18n="help.q6">知识注释与归类总结怎么用？</summary>
+            <p data-i18n="help.a6">运行完成后会自动生成归类总结（按 Pfam / PANTHER 分组，可导出 Excel）；点击「生成知识注释」会用结果里的 Pfam / PANTHER 注释到 InterPro 查询结构域名称、描述与文献（UniProt / NCBI 有记录时一并补充），可导出文本。</p>
+          </details>
+          <details>
+            <summary data-i18n="help.q7">失败的基因会重试吗？</summary>
+            <p data-i18n="help.a7">会。完成后只对失败基因自动重试，成功结果保留；每个基因最多尝试 5 次，并提示「正在重试失败的基因」。5 次仍失败会提示需人工查找，并写入可下载的技术报告。</p>
+          </details>
+          <details>
+            <summary data-i18n="help.q8">桌面快捷方式与自动打开浏览器</summary>
+            <p data-i18n="help.a8">运行 create_desktop_shortcut.ps1 可在桌面创建带图标的快捷方式；双击后启动服务并自动在浏览器打开 http://127.0.0.1:5000（可用环境变量 GFE_OPEN_BROWSER=0 关闭自动打开）。</p>
+          </details>
         </div>
 
         <div class="help-actions">
@@ -370,7 +382,7 @@
     <div class="footer-inner">
       <div class="footer-col">
         <h4>GeneFunctionExplorer</h4>
-        <p data-i18n="footer.tag">本地单机 Web 工具 · v1.2</p>
+        <p data-i18n="footer.tag">本地单机 Web 工具 · v1.4</p>
       </div>
       <div class="footer-col">
         <h4 data-i18n="footer.data">数据来源</h4>

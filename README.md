@@ -126,6 +126,8 @@ docker run -d --name gfe -p 8000:8000 --restart unless-stopped gene-function-exp
 4. **提交**：等待进度完成后结果表格出现（右上角显示任务提交时间）。
 5. **筛选与导出**：勾选基因后可导出 Excel / Protein FASTA / CDS FASTA（文件名自动使用任务提交时间）。
 6. **结构域验证**：填写真实邮箱后点击「提交结构域验证」；底部区域展示进度与结果，可搜索、可导出 Excel。
+7. **归类总结**：运行完成后自动按 Pfam / PANTHER 归类整理，可导出归类总结 Excel。
+8. **知识注释**：点击「生成知识注释」，查询 UniProt / InterPro / NCBI 的结构域功能、描述与文献，可导出文本。
 
 ## 结果字段与导出
 
@@ -162,6 +164,18 @@ FASTA 序列头统一为 `>gene_id|transcript_id`，序列每 60 字符换行。
 
 > 数据来源：[Ensembl REST API](https://rest.ensembl.org/) 与 [InterProScan（EBI）](https://www.ebi.ac.uk/interpro/)。
 > 大量基因（>1000）建议分批提交；超时 / 5xx 自动重试 1 次。
+
+## 知识注释与归类总结
+
+- **归类总结**（运行完成后自动生成）：按 Pfam / PANTHER 分组，列出 accession、名称、基因数、基因列表；
+  另含未注释基因与失败基因；可导出 `{时间}_summary.xlsx`。
+- **知识注释**（点击「生成知识注释」）：把结果里的 Pfam / PANTHER 注释（如 `PF05834 Lycopene_cycl`）
+  送到 InterPro 条目 API，查询结构域名称、类型、描述与文献；UniProt / NCBI Gene / Europe PMC
+  有记录时一并补充；汇总为表格 + 知识性总结，可导出 `{时间}_knowledge.txt`。
+- 即使 UniProt / NCBI 没有小麦 `TRIDC…` 基因的记录，也能通过 Pfam → InterPro 获得结构域知识
+  （例如 `PF05834` → Lycopene cyclase protein）。
+- InterPro 请求临时失败时**不会缓存失败结果**，会自动重试 3 次；仍失败则回退显示结果里的 Pfam 名称。
+- 实时测速：运行中显示平均每基因耗时、基因/分钟速率与预计剩余时间（ETA）。
 
 ## 项目结构
 
@@ -260,6 +274,12 @@ Excel 列序正确，两个 FASTA 各 3 条序列。
 - **如何暂停 / 继续 / 中断任务？** 运行中结果区上方有「暂停 / 中断」按钮；暂停后可「继续」，
   中断会保留已完成结果并可导出。
 - **大批量查询太慢？** v1.2 起并发处理并自动限速，1450 个基因通常在数分钟内完成，且支持断点续传。
+- **知识注释对小麦 TRIDC 基因为什么也有结果？** 知识注释先用结果里的 Pfam / PANTHER 注释 →
+  InterPro 条目 API 查询结构域名称、描述与文献；UniProt / NCBI 没有该基因时仍能显示结构域知识。
+- **失败的基因会重试几次？** 只重试失败基因（成功结果保留），每个基因最多 5 次；运行时提示
+  「正在重试失败的基因」；5 次仍失败会提示人工查找并写入技术报告。
+- **双击桌面图标会打开浏览器吗？** 会。启动后自动打开 http://127.0.0.1:5000；
+  可用环境变量 `GFE_OPEN_BROWSER=0` 关闭。
 
 ## 文档与手册
 
