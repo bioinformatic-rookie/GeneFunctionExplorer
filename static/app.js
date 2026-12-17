@@ -157,6 +157,9 @@
     "knowledge.loaded": "Processed {0} / {1} genes (UniProt / InterPro / NCBI)",
   });
 
+  Object.assign(I18N.zh, { "st.manual": "重试 {0} 次仍失败，请人工查找：{1}" });
+  Object.assign(I18N.en, { "st.manual": "Failed after {0} attempts; manual lookup needed: {1}" });
+
   function t(key, ...args) {
     let s = (I18N[LANG] && I18N[LANG][key]) || I18N.zh[key] || key;
     if (args.length) args.forEach((a, i) => (s = s.replace("{" + i + "}", a)));
@@ -877,10 +880,11 @@
         renderStats();
         renderTable();
         updateButtons();
-        showStatus(
-          t("st.done", data.stats.total, data.stats.success, data.stats.failed),
-          data.stats.failed > 0 ? "warn" : "ok"
-        );
+        let doneMsg = t("st.done", data.stats.total, data.stats.success, data.stats.failed);
+        if (data.manual_genes && data.manual_genes.length) {
+          doneMsg += " · " + t("st.manual", 5, data.manual_genes.join(", "));
+        }
+        showStatus(doneMsg, data.stats.failed > 0 ? "warn" : "ok");
         setSubmitting(false);
         knowledgeBtn.disabled = false;
         reportBtn.disabled = false;
@@ -905,7 +909,7 @@
         loadJobs();
         return;
       }
-      showStatus(t("st.progress", data.done, data.total), "warn");
+      showStatus(data.retry_note || t("st.progress", data.done, data.total), "warn");
       await sleep(800);
     }
   }

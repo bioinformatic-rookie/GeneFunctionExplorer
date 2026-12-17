@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#贡献)
 [![CI](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml/badge.svg)](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.3-0062a3)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.4-0062a3)](CHANGELOG.md)
 
 ![GeneFunctionExplorer 首页](docs/screenshots/01-home.png)
 
@@ -49,7 +49,8 @@ Ensembl canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，�
 - **实时测速 + ETA**：运行时显示平均每基因耗时、基因/分钟速率与剩余时间预估。
 - **归类总结**：完成后自动按 Pfam / PANTHER 归类整理，可导出归类总结 Excel。
 - **知识注释**：对接 UniProt / InterPro / NCBI / Europe PMC，汇总结构域功能、介绍与参考文献，可导出文本。
-- **自动重试 + 技术报告**：完成后自动识别失败基因并重试 1 次，生成可导出的技术报告。
+- **自动重试 + 技术报告**：完成后自动识别失败基因，**只重试失败基因**（每个最多 5 次，成功结果保留）；
+  超限后提示人工查找，并生成可导出的技术报告。
 - **桌面快捷方式**：一键创建带自定义图标的桌面快捷方式，双击即可启动。
 - **可筛选表格**：全局搜索、Pfam / PANTHER 下拉筛选、cDNA / Protein 长度数值排序、
   分页（每页 20 行）、多选勾选、失败原因鼠标悬停查看。
@@ -83,7 +84,7 @@ Ensembl canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，�
 1. 下载或克隆本仓库（或解压发布包）
 2. 进入 `GeneFunctionExplorer` 文件夹
 3. 双击 **`start.bat`** —— 首次运行会自动创建 `.venv`、安装依赖并启动服务
-4. 在本机浏览器打开 **http://127.0.0.1:5000**
+4. 启动后会自动在浏览器打开 **http://127.0.0.1:5000**（如需关闭自动打开，设置环境变量 `GFE_OPEN_BROWSER=0`）
 
 **创建桌面快捷方式（可选）**：在项目目录运行
 
@@ -229,7 +230,7 @@ python -m unittest discover -s tests -v
 ```
 
 覆盖：健康检查、首页渲染、物种分类列表、物种示例、任务列表/控制 404、手册下载、邮箱校验、
-基因列表解析、InterPro TSV 解析等（共 15 项，不依赖外网）。
+基因列表解析、InterPro TSV 解析、测速/归类总结等（共 18 项，不依赖外网）。
 
 ### 联网端到端测试
 

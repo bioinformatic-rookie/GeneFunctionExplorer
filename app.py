@@ -53,7 +53,8 @@ MAX_RETRIES = 1               # 超时/5xx 时额外重试次数
 APP_VERSION = "1.3.0"
 MAX_WORKERS = int(os.environ.get("GFE_WORKERS", "12"))  # 并发线程数
 MAX_RPS = float(os.environ.get("GFE_RPS", "14"))        # 全局请求速率上限（次/秒）
-MAX_AUTO_RETRY = 1                                      # 完成后自动重试失败基因的次数
+MAX_GENE_ATTEMPTS = 5                                   # 单个基因最多查找/重试次数
+MAX_AUTO_RETRY = MAX_GENE_ATTEMPTS
 
 DATA_DIR = os.path.join(app.root_path, "data")
 JOBS_DIR = os.path.join(DATA_DIR, "jobs")
@@ -599,6 +600,7 @@ def run_lookup_job(job_id):
             results += [None] * (len(genes) - len(results))
             job["results"] = results
         job["done"] = sum(1 for r in results if r)
+        job.setdefault("attempts", [0] * len(genes))
         if not job.get("started_ts"):
             job["started_ts"] = time.time()
         job.setdefault("paused_total", 0.0)
@@ -639,6 +641,9 @@ def run_lookup_job(job_id):
                 if res is not None:
                     with STORE_LOCK:
                         job["results"][index] = res
+                        attempts = job.setdefault("attempts", [0] * len(genes))
+                        if index < len(attempts):
+                            attempts[index] += 1
                         job["done"] = sum(1 for r in job["results"] if r)
                         job["updated_at"] = datetime.now().isoformat(timespec="seconds")
                         save_job(job)
@@ -648,18 +653,42 @@ def run_lookup_job(job_id):
         if ctrl["cancel"].is_set():
             break
 
-        # 自动识别失败基因并重试一次
-        failed_idx = [i for i, r in enumerate(job["results"]) if r and r.get("error")]
-        if failed_idx and job.get("retries", 0) < MAX_AUTO_RETRY:
-            job["retries"] = job.get("retries", 0) + 1
+        # 只重试失败的基因（成功结果保留），每个基因最多 MAX_GENE_ATTEMPTS 次
+        attempts = job.setdefault("attempts", [0] * len(genes))
+        failed_idx = [i for i, r in enumerate(job["results"])
+                      if r and r.get("error") and attempts[i] < MAX_GENE_ATTEMPTS]
+        if failed_idx:
+            retry_no = max(attempts[i] for i in failed_idx) + 1
             with STORE_LOCK:
                 for i in failed_idx:
                     job["results"][i] = None
                 job["done"] = sum(1 for r in job["results"] if r)
+                job["retries"] = job.get("retries", 0) + 1
+                job["retry_note"] = "正在重试失败的基因（第 %d 次，%d 个），运行成功的结果已保留" % (
+                    retry_no, len(failed_idx))
+                job["updated_at"] = datetime.now().isoformat(timespec="seconds")
                 save_job(job)
-            append_log(job, "自动重试 %d 个失败基因（第 %d 次）" % (len(failed_idx), job["retries"]))
+            append_log(job, job["retry_note"])
             continue
         break
+
+    # 重试耗尽：标记需要人工查找的基因
+    job_state = get_job(job_id)
+    if job_state and not ctrl["cancel"].is_set():
+        attempts = job_state.setdefault("attempts", [0] * len(genes))
+        manual = []
+        for i, r in enumerate(job_state["results"]):
+            if r and r.get("error") and attempts[i] >= MAX_GENE_ATTEMPTS:
+                r["manual_check"] = True
+                manual.append(r["gene_id"])
+        with STORE_LOCK:
+            job_state["manual_genes"] = manual
+            job_state["retry_note"] = (
+                "以下基因重试 %d 次仍失败，请人工查找：%s" % (MAX_GENE_ATTEMPTS, ", ".join(manual))
+            ) if manual else ""
+            save_job(job_state)
+        if manual:
+            append_log(job_state, job_state["retry_note"])
 
     finalize_job(job_id, cancelled=ctrl["cancel"].is_set())
 
@@ -809,6 +838,8 @@ def api_progress(job_id):
     }
     payload["timing"] = job_timing(job)
     payload["retries"] = job.get("retries", 0)
+    payload["retry_note"] = job.get("retry_note", "")
+    payload["manual_genes"] = job.get("manual_genes", [])
     return jsonify(payload)
 
 
@@ -1457,7 +1488,7 @@ def build_report(job):
     lines.append("物种: %s" % job.get("species", ""))
     lines.append("状态: %s" % job.get("status"))
     lines.append("基因数: %d | 已完成: %d | 成功: %d | 失败: %d" % (s["total"], job.get("done", 0), s["success"], s["failed"]))
-    lines.append("自动重试次数: %d" % job.get("retries", 0))
+    lines.append("重试轮次: %d（单基因最多 %d 次）" % (job.get("retries", 0), MAX_GENE_ATTEMPTS))
     lines.append("耗时: %.1fs | 平均每基因: %.2fs | 速率: %.1f 基因/分钟 | 剩余预估: %.1fs" % (
         t["elapsed_seconds"], t["avg_seconds"], t["genes_per_minute"], t["eta_seconds"]))
     lines.append("并发线程: %d | 限速: %.1f req/s | 请求超时: %ds | 重试: %d 次" % (
@@ -1471,6 +1502,8 @@ def build_report(job):
             lines.append("  - %s: %s" % (f["gene_id"], f["error"]))
     else:
         lines.append("  (无)")
+    if job.get("manual_genes"):
+        lines.append("需人工查找的基因: " + ", ".join(job.get("manual_genes") or []))
     lines.append("")
     lines.append("未注释基因: %s" % ("; ".join(s["unannotated"]) if s["unannotated"] else "(无)"))
     lines.append("")
@@ -1542,28 +1575,64 @@ def _uniprot_for_gene(gene, species=None):
         return {}
 
 
-def _interpro_entry(ipr_id):
+def _parse_interpro_metadata(meta):
+    """解析 InterPro metadata 的通用结构（name / description / literature / wikipedia）。"""
+    name = meta.get("name")
+    if isinstance(name, dict):
+        name = name.get("name") or name.get("short") or ""
+    desc = meta.get("description") or ""
+    if isinstance(desc, list):
+        parts = []
+        for d in desc:
+            if isinstance(d, dict):
+                parts.append(str(d.get("text") or ""))
+            else:
+                parts.append(str(d))
+        desc = " ".join(parts)
+    desc = re.sub(r"<[^>]+>", " ", str(desc))
+    desc = re.sub(r"\s+", " ", desc).strip()
+    refs = []
+    lit = meta.get("literature")
+    items = list(lit.values()) if isinstance(lit, dict) else (lit if isinstance(lit, list) else [])
+    for it in items[:5]:
+        if isinstance(it, dict):
+            authors = it.get("authors")
+            if isinstance(authors, list):
+                authors = ", ".join(str(a) for a in authors)
+            refs.append({
+                "title": it.get("title") or "",
+                "authors": authors or "",
+                "year": it.get("year") or "",
+                "pmid": it.get("PMID") or it.get("pmid") or "",
+                "doi": it.get("DOI_URL") or "",
+            })
+    wp = ""
+    wd = meta.get("wikipedia")
+    if isinstance(wd, list) and wd and isinstance(wd[0], dict):
+        wp = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(wd[0].get("extract") or ""))).strip()[:500]
+    return {"name": name if isinstance(name, str) else "",
+            "type": meta.get("type") or "", "description": desc[:900],
+            "references": refs, "wikipedia": wp}
+
+
+def _interpro_entry(entry_id, db="interpro"):
+    key = db + ":" + entry_id
     with _IPR_LOCK:
-        if ipr_id in _IPR_CACHE:
-            return _IPR_CACHE[ipr_id]
-    res = {"id": ipr_id, "name": "", "type": "", "description": ""}
+        if key in _IPR_CACHE:
+            return _IPR_CACHE[key]
+    res = {"id": entry_id, "name": "", "type": "", "description": "", "references": [], "wikipedia": ""}
     try:
-        r = requests.get("https://www.ebi.ac.uk/interpro/api/entry/interpro/%s/" % ipr_id,
+        r = requests.get("https://www.ebi.ac.uk/interpro/api/entry/%s/%s/" % (db, entry_id),
                          headers={"Accept": "application/json"}, timeout=20)
         if r.status_code == 200:
-            js = r.json()
-            meta = js.get("metadata") if isinstance(js, dict) else {}
-            if not isinstance(meta, dict):
-                meta = {}
-            desc = meta.get("description") or ""
-            if isinstance(desc, list):
-                desc = " ".join(str(d) for d in desc)
-            res = {"id": ipr_id, "name": meta.get("name") or "",
-                   "type": meta.get("type") or "", "description": str(desc)[:700]}
+            meta = (r.json() or {}).get("metadata") or {}
+            parsed = _parse_interpro_metadata(meta)
+            res.update(parsed)
+            res["id"] = meta.get("accession") or entry_id
     except Exception:  # noqa: BLE001
         pass
     with _IPR_LOCK:
-        _IPR_CACHE[ipr_id] = res
+        _IPR_CACHE[key] = res
     return res
 
 
@@ -1599,18 +1668,61 @@ def _europepmc_refs(gene):
         return []
 
 
-def build_knowledge_row(species, gene):
+def build_knowledge_row(species, gene, result=None):
+    """构建一个基因的知识注释行。
+
+    优先使用结果里已有的 Pfam / PANTHER 注释 → InterPro 查询结构域介绍、功能与文献，
+    这样即使 UniProt / NCBI 没有该基因（如小麦 TRIDC 基因），也能得到结构域知识。
+    """
+    result = result or {}
     uni = _uniprot_for_gene(gene, species)
     domains = []
-    for ipr in uni.get("interpro", []):
-        e = _interpro_entry(ipr)
+    refs = []
+
+    # 1) 结果中的 Pfam 注释 -> InterPro (pfam) 条目
+    for acc, name in _parse_domain_parts(result.get("pfam")):
+        e = _interpro_entry(acc, "pfam")
         if e.get("name") or e.get("description"):
-            domains.append(e)
+            domains.append({
+                "id": acc, "interpro_id": e.get("id") or "", "name": e.get("name") or name,
+                "type": e.get("type") or "domain", "description": e.get("description") or "",
+                "references": e.get("references") or [],
+            })
+            refs.extend(e.get("references") or [])
+
+    # 2) 结果中的 PANTHER 家族
+    for acc, name in _parse_domain_parts(result.get("panther")):
+        domains.append({
+            "id": acc, "interpro_id": "", "name": name or acc, "type": "family",
+            "description": "", "references": [],
+        })
+
+    # 3) UniProt 的 InterPro 交叉引用（补充）
+    for ipr in uni.get("interpro", []):
+        if any(d.get("id") == ipr for d in domains):
+            continue
+        e = _interpro_entry(ipr, "interpro")
+        if e.get("name") or e.get("description"):
+            domains.append({
+                "id": ipr, "interpro_id": e.get("id") or ipr, "name": e.get("name") or "",
+                "type": e.get("type") or "domain", "description": e.get("description") or "",
+                "references": e.get("references") or [],
+            })
+            refs.extend(e.get("references") or [])
+
     ncbi = _ncbi_gene(gene)
-    refs = _europepmc_refs(gene)
+    refs.extend(_europepmc_refs(gene))
+    # 去重
+    seen, allrefs = set(), []
+    for ref in refs:
+        k = (str(ref.get("pmid") or "") + "|" + str(ref.get("title") or ""))[:120]
+        if k.strip("|") and k not in seen:
+            seen.add(k)
+            allrefs.append(ref)
+
     return {"gene_id": gene, "uniprot": uni.get("accession", ""),
             "protein_name": uni.get("protein_name", ""), "function": uni.get("function", ""),
-            "domains": domains, "ncbi": ncbi, "refs": refs,
+            "domains": domains, "ncbi": ncbi, "refs": allrefs[:8],
             "organism": uni.get("organism", "")}
 
 
@@ -1637,25 +1749,31 @@ def build_knowledge_summary(rows):
 def compute_knowledge(job, limit=20):
     results = [r for r in (job.get("results") or []) if r and not r.get("error")]
     gene_ids = [r["gene_id"] for r in results][:limit]
+    by_gene = {r["gene_id"]: r for r in results}
+    species = job.get("species", "")
+
+    def _key(g):
+        return species + "|" + g
+
     rows = []
     with _KNOW_LOCK:
         cached = dict(_KNOW_CACHE)
-    missing = [g for g in gene_ids if g not in cached]
+    missing = [g for g in gene_ids if _key(g) not in cached]
     if missing:
         with ThreadPoolExecutor(max_workers=4) as ex:
-            futs = {ex.submit(build_knowledge_row, job.get("species", ""), g): g for g in missing}
+            futs = {ex.submit(build_knowledge_row, species, g, by_gene.get(g)): g for g in missing}
             for f in as_completed(futs):
                 g = futs[f]
                 try:
-                    cached[g] = f.result()
+                    cached[_key(g)] = f.result()
                 except Exception:  # noqa: BLE001
-                    cached[g] = {"gene_id": g, "uniprot": "", "protein_name": "", "function": "",
-                                 "domains": [], "ncbi": {}, "refs": [], "organism": ""}
+                    cached[_key(g)] = {"gene_id": g, "uniprot": "", "protein_name": "", "function": "",
+                                       "domains": [], "ncbi": {}, "refs": [], "organism": ""}
         with _KNOW_LOCK:
-            _KNOW_CACHE.update({g: cached[g] for g in missing})
+            _KNOW_CACHE.update({_key(g): cached[_key(g)] for g in missing})
     for g in gene_ids:
-        rows.append(cached.get(g, {"gene_id": g, "uniprot": "", "protein_name": "", "function": "",
-                                   "domains": [], "ncbi": {}, "refs": [], "organism": ""}))
+        rows.append(cached.get(_key(g), {"gene_id": g, "uniprot": "", "protein_name": "", "function": "",
+                                         "domains": [], "ncbi": {}, "refs": [], "organism": ""}))
     return {"rows": rows, "summary": build_knowledge_summary(rows),
             "total": len(results), "processed": len(rows),
             "truncated": len(results) > len(rows)}
@@ -1709,4 +1827,9 @@ load_jobs_from_disk()
 
 
 if __name__ == "__main__":
+    import webbrowser
+
+    # 双击图标 / 运行 start.bat 后自动在浏览器打开（可用 GFE_OPEN_BROWSER=0 关闭）
+    if os.environ.get("GFE_OPEN_BROWSER", "1") != "0":
+        threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:5000")).start()
     app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
