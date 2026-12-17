@@ -8,6 +8,7 @@
   5 次仍失败时标记 `manual_genes` 并提示用户人工查找。
 - **双击图标自动打开浏览器**：启动后自动打开 http://127.0.0.1:5000（可用 GFE_OPEN_BROWSER=0 关闭）。
 - InterPro metadata 解析增强：支持 name 为对象、description 为对象数组、literature 字典、wikipedia 摘要。
+- 修复 InterPro 临时失败被永久缓存的问题：失败不缓存、重试 3 次；InterPro 不可用时用结果里的 Pfam 名称回退显示。
 
 ## v1.3 — 2026-12-18
 

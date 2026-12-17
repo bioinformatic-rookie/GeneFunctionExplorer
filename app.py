@@ -1618,21 +1618,29 @@ def _parse_interpro_metadata(meta):
 def _interpro_entry(entry_id, db="interpro"):
     key = db + ":" + entry_id
     with _IPR_LOCK:
-        if key in _IPR_CACHE:
-            return _IPR_CACHE[key]
+        cached = _IPR_CACHE.get(key)
+    if cached and (cached.get("name") or cached.get("description")):
+        return cached
     res = {"id": entry_id, "name": "", "type": "", "description": "", "references": [], "wikipedia": ""}
-    try:
-        r = requests.get("https://www.ebi.ac.uk/interpro/api/entry/%s/%s/" % (db, entry_id),
-                         headers={"Accept": "application/json"}, timeout=20)
-        if r.status_code == 200:
-            meta = (r.json() or {}).get("metadata") or {}
-            parsed = _parse_interpro_metadata(meta)
-            res.update(parsed)
-            res["id"] = meta.get("accession") or entry_id
-    except Exception:  # noqa: BLE001
-        pass
-    with _IPR_LOCK:
-        _IPR_CACHE[key] = res
+    for attempt in range(3):
+        try:
+            r = requests.get("https://www.ebi.ac.uk/interpro/api/entry/%s/%s/" % (db, entry_id),
+                             headers={"Accept": "application/json"}, timeout=25)
+            if r.status_code == 200:
+                meta = (r.json() or {}).get("metadata") or {}
+                parsed = _parse_interpro_metadata(meta)
+                res.update(parsed)
+                res["id"] = meta.get("accession") or entry_id
+                if res.get("name") or res.get("description"):
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        if attempt < 2:
+            time.sleep(2)
+    # 只缓存成功结果，避免把临时失败缓存成永久空值
+    if res.get("name") or res.get("description"):
+        with _IPR_LOCK:
+            _IPR_CACHE[key] = res
     return res
 
 
@@ -1689,6 +1697,12 @@ def build_knowledge_row(species, gene, result=None):
                 "references": e.get("references") or [],
             })
             refs.extend(e.get("references") or [])
+        else:
+            # InterPro 暂时不可用时的回退：至少用结果里的 Pfam 名称
+            domains.append({
+                "id": acc, "interpro_id": "", "name": name or acc, "type": "domain",
+                "description": "", "references": [],
+            })
 
     # 2) 结果中的 PANTHER 家族
     for acc, name in _parse_domain_parts(result.get("panther")):
