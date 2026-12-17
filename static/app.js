@@ -1,5 +1,6 @@
 /* ===========================================================================
    GeneFunctionExplorer —— 前端逻辑（原生 JavaScript，无构建链）
+   v1.2：国际化（中/英）、基因示例提示、任务暂停/继续/中断、断点续传
    =========================================================================== */
 
 (function () {
@@ -21,18 +22,144 @@
     pantherQuery: "",
     interproRows: [],
     interproSource: "",
+    jobStatus: null,
+    filtersBuilt: false,
+    exampleGene: null,
   };
 
-  const speciesState = {
-    divisions: [],
-    currentDivision: null,
-    query: "",
-  };
+  const speciesState = { divisions: [], currentDivision: null, query: "" };
   const speciesCache = new Map();
   let speciesSearchTimer = null;
 
+  // ---------------- 国际化 ----------------
+  let LANG = localStorage.getItem("gfe-lang") || "zh";
+  const I18N = {
+    zh: {
+      "nav.tool": "分析工具", "nav.workflow": "工作流程", "nav.help": "使用说明", "nav.manual": "使用手册",
+      "crumb.home": "首页", "crumb.title": "基因功能注释与结构域验证",
+      "hero.title": "基因功能注释 · 序列获取 · 结构域验证",
+      "hero.lead": "输入基因组版本与基因列表，工具会自动检索每个基因 canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，汇成可筛选表格，并支持 Excel / FASTA 导出；勾选基因后还可提交 InterProScan 做结构域验证。",
+      "hero.start": "开始使用", "hero.manual": "下载使用手册（DOCX）",
+      "wf.title": "工作流程",
+      "wf.s1t": "选择基因组", "wf.s1p": "按分类树选择物种（脊椎动物、植物、真菌、后生动物、原生生物、细菌），支持中文名 / 拉丁名搜索。",
+      "wf.s2t": "输入基因", "wf.s2p": "粘贴 gene symbol 或 Ensembl 基因 ID，或上传 .txt / .csv；可选同时获取 Protein 与 CDS 序列。",
+      "wf.s3t": "查看与导出", "wf.s3p": "在结果表中筛选、排序、多选，导出 Excel 与 FASTA；勾选基因可提交结构域验证。",
+      "tool.title": "分析工具", "tool.desc": "工具在本地运行；基因数据经网络查询 Ensembl 与 EBI，任务会保存到本地，支持断点续传。",
+      "input.title": "输入", "input.species": "基因组版本", "input.speciesPh": "请选择基因组版本…",
+      "input.speciesSearch": "搜索物种（中文名 / 拉丁名）…", "input.speciesHint": "按「分类 → 物种」选择，无需自己查物种名。",
+      "input.genes": "基因 ID 列表", "input.genesPh": "每行一个基因 ID，例如 BRCA2",
+      "input.genesPhEx": "每行一个基因 ID，例如 {0}（该基因组的 ID 示例）",
+      "input.upload": "文件上传", "input.drop": "拖拽文件到这里，或", "input.browse": "点击选择",
+      "input.dropHint": "支持 .txt / .csv，一行一个基因 ID", "input.fetch": "获取 Protein/CDS 序列",
+      "input.fetchHint": "仅需功能注释时保持关闭", "input.submit": "提交",
+      "ctrl.pause": "暂停", "ctrl.resume": "继续", "ctrl.cancel": "中断", "jobs.title": "已保存的任务",
+      "result.title": "结果", "result.exportExcel": "导出 Excel", "result.exportProtein": "导出 Protein fasta",
+      "result.exportCds": "导出 CDS fasta", "result.interpro": "提交结构域验证", "result.search": "全局搜索关键字…",
+      "result.empty": "暂无结果。请先输入基因 ID 并提交。", "result.noMatch": "没有匹配当前筛选条件的结果。",
+      "ipr.title": "结构域验证", "ipr.desc": "勾选基因后提交 InterProScan；若 EBI 暂不可用会自动回退为 Ensembl 预计算注释。",
+      "ipr.task": "验证任务", "ipr.email": "邮箱（必填，EBI 任务通知用）", "ipr.emailHint": "请填写真实邮箱；example.com 等测试域名会被 EBI 拒绝。",
+      "ipr.export": "导出验证结果 Excel", "ipr.search": "搜索验证结果（Gene ID / accession / 名称）…",
+      "ipr.empty": "尚无验证结果。请先在结果表中勾选基因并点击「提交结构域验证」。",
+      "help.title": "使用说明与常见问题",
+      "help.q1": "如何选择基因组版本？", "help.a1": "点击「基因组版本」下拉框，按分类（脊椎动物 / 植物 / 真菌 / 后生动物 / 原生生物 / 细菌）选择，可用中文名或拉丁名搜索；也可以点面板底部「手动输入」直接填写 Ensembl 物种名，例如 homo_sapiens。",
+      "help.q2": "结果表格包含哪些字段？", "help.a2": "固定为 6 列：Gene ID、Transcript ID、Pfam、PANTHER、cDNA length (bp)、Protein length (aa)。多条 Pfam / PANTHER 注释用 ; 分隔放在同一单元格。",
+      "help.q3": "如何大批量查询并断点续传？", "help.a3": "工具并发处理并自动限速；任务会保存到本地，可暂停 / 继续 / 中断，关电脑后重新打开可在「已保存的任务」中继续。",
+      "help.q4": "结构域验证为什么需要真实邮箱？", "help.a4": "InterProScan 由 EBI 提供，提交时必须携带邮箱用于任务通知；example.com 等测试域名会被 EBI 拒绝。",
+      "help.q5": "数据来源与引用", "help.a5": "基因与注释数据来自 Ensembl REST API；结构域验证来自 InterProScan（EBI）。本工具仅供科研参考。",
+      "help.manual": "下载完整使用手册（DOCX，含截图）",
+      "footer.tag": "本地单机 Web 工具 · v1.2", "footer.data": "数据来源", "footer.docs": "文档",
+      "footer.manual": "使用手册（DOCX）", "footer.note": "数据来自 Ensembl 与 InterPro/EBI 公共接口，仅供科研参考。",
+      "st.needSpecies": "请先选择基因组版本", "st.needGenes": "请输入基因 ID",
+      "st.submitted": "已提交 {0} 个基因，处理中…", "st.progress": "处理中… 已处理 {0} / {1}",
+      "st.done": "完成：共 {0} 个基因，成功 {1}，失败 {2}",
+      "st.paused": "任务已暂停（已完成 {0} / {1}）", "st.cancelled": "任务已中断，已完成 {0} / {1} 个基因",
+      "st.pollFail": "轮询进度失败：", "stats.total": "共", "stats.success": "成功", "stats.failed": "失败",
+      "species.loading": "加载中…", "species.empty": "没有匹配的物种", "species.noDiv": "未获取到分类列表",
+      "species.loadFail": "分类列表加载失败：", "manual.input": "手动输入", "manual.prompt": "请输入 Ensembl 物种名，例如 homo_sapiens / triticum_dicoccoides：",
+      "jobs.none": "暂无已保存的任务", "jobs.resume": "继续",
+    },
+    en: {
+      "nav.tool": "Analysis", "nav.workflow": "Workflow", "nav.help": "Help", "nav.manual": "Manual",
+      "crumb.home": "Home", "crumb.title": "Gene Function Annotation & Domain Validation",
+      "hero.title": "Gene annotation · sequence retrieval · domain validation",
+      "hero.lead": "Enter a genome version and a list of genes. The tool fetches each gene's canonical transcript, Pfam / PANTHER annotations, cDNA and protein lengths into a filterable table, supports Excel / FASTA export, and can submit InterProScan for domain validation.",
+      "hero.start": "Get started", "hero.manual": "Download manual (DOCX)",
+      "wf.title": "Workflow",
+      "wf.s1t": "Select a genome", "wf.s1p": "Choose a species via a category tree (vertebrates, plants, fungi, metazoa, protists, bacteria), with common/latin name search.",
+      "wf.s2t": "Enter genes", "wf.s2p": "Paste gene symbols or Ensembl gene IDs, or upload .txt / .csv; optionally fetch Protein and CDS sequences.",
+      "wf.s3t": "Review & export", "wf.s3p": "Filter, sort, multi-select, and export Excel / FASTA; submit selected genes for domain validation.",
+      "tool.title": "Analysis tool", "tool.desc": "Runs locally; queries Ensembl & EBI over the network. Tasks are saved locally and support resume.",
+      "input.title": "Input", "input.species": "Genome version", "input.speciesPh": "Select a genome version…",
+      "input.speciesSearch": "Search species (common / latin name)…", "input.speciesHint": "Pick a category, then a species; no manual lookup needed.",
+      "input.genes": "Gene ID list", "input.genesPh": "One gene ID per line, e.g. BRCA2",
+      "input.genesPhEx": "One gene ID per line, e.g. {0} (example ID for this genome)",
+      "input.upload": "File upload", "input.drop": "Drag & drop a file here, or", "input.browse": "browse",
+      "input.dropHint": "Supports .txt / .csv, one gene ID per line", "input.fetch": "Fetch Protein/CDS sequences",
+      "input.fetchHint": "Leave off if you only need functional annotation", "input.submit": "Submit",
+      "ctrl.pause": "Pause", "ctrl.resume": "Resume", "ctrl.cancel": "Cancel", "jobs.title": "Saved tasks",
+      "result.title": "Results", "result.exportExcel": "Export Excel", "result.exportProtein": "Export Protein FASTA",
+      "result.exportCds": "Export CDS FASTA", "result.interpro": "Submit domain validation", "result.search": "Global keyword search…",
+      "result.empty": "No results yet. Enter gene IDs and submit.", "result.noMatch": "No rows match the current filter.",
+      "ipr.title": "Domain validation", "ipr.desc": "Submit selected genes to InterProScan; falls back to Ensembl precomputed annotations if EBI is unavailable.",
+      "ipr.task": "Validation task", "ipr.email": "Email (required, for EBI notifications)", "ipr.emailHint": "Use a real email; test domains like example.com are rejected by EBI.",
+      "ipr.export": "Export validation Excel", "ipr.search": "Search results (Gene ID / accession / name)…",
+      "ipr.empty": "No results yet. Select genes and submit domain validation.",
+      "help.title": "Help & FAQ",
+      "help.q1": "How do I select a genome version?", "help.a1": "Click the genome dropdown and pick a category (vertebrates / plants / fungi / metazoa / protists / bacteria), search by common or latin name, or use the manual input to type an Ensembl species name such as homo_sapiens.",
+      "help.q2": "What columns does the result table have?", "help.a2": "Six fixed columns: Gene ID, Transcript ID, Pfam, PANTHER, cDNA length (bp), Protein length (aa). Multiple Pfam / PANTHER entries are joined with ; in one cell.",
+      "help.q3": "How do I run a large batch with resume?", "help.a3": "The tool processes genes concurrently with rate limiting. Tasks are saved locally and can be paused / resumed / cancelled; after closing the app, resume from Saved tasks.",
+      "help.q4": "Why does domain validation need a real email?", "help.a4": "InterProScan is provided by EBI and requires an email for job notifications; test domains like example.com are rejected.",
+      "help.q5": "Data sources & citation", "help.a5": "Gene and annotation data come from the Ensembl REST API; domain validation comes from InterProScan (EBI). For research use only.",
+      "help.manual": "Download the full manual (DOCX, with screenshots)",
+      "footer.tag": "Local web tool · v1.2", "footer.data": "Data sources", "footer.docs": "Docs",
+      "footer.manual": "Manual (DOCX)", "footer.note": "Data from Ensembl and InterPro/EBI public APIs; for research use only.",
+      "st.needSpecies": "Please select a genome version first", "st.needGenes": "Please enter gene IDs",
+      "st.submitted": "Submitted {0} genes, processing…", "st.progress": "Processing… {0} / {1} done",
+      "st.done": "Done: {0} genes total, {1} succeeded, {2} failed",
+      "st.paused": "Task paused ({0} / {1} completed)", "st.cancelled": "Task cancelled, {0} / {1} genes completed",
+      "st.pollFail": "Failed to poll progress: ", "stats.total": "Total", "stats.success": "success", "stats.failed": "failed",
+      "species.loading": "Loading…", "species.empty": "No matching species", "species.noDiv": "No divisions loaded",
+      "species.loadFail": "Failed to load divisions: ", "manual.input": "Manual input", "manual.prompt": "Enter an Ensembl species name, e.g. homo_sapiens / triticum_dicoccoides:",
+      "jobs.none": "No saved tasks", "jobs.resume": "Resume",
+    },
+  };
+
+  function t(key, ...args) {
+    let s = (I18N[LANG] && I18N[LANG][key]) || I18N.zh[key] || key;
+    if (args.length) args.forEach((a, i) => (s = s.replace("{" + i + "}", a)));
+    return s;
+  }
+
+  function applyLang() {
+    document.documentElement.lang = LANG === "en" ? "en" : "zh-CN";
+    langToggle.textContent = LANG === "en" ? "中文" : "EN";
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      const req = el.querySelector(".required");
+      el.textContent = t(key);
+      if (req) {
+        el.appendChild(document.createTextNode(" "));
+        el.appendChild(req);
+      }
+    });
+    document.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+      el.placeholder = t(el.getAttribute("data-i18n-ph"));
+    });
+    if (speciesLabel.classList.contains("placeholder")) {
+      speciesLabel.textContent = t("input.speciesPh");
+    }
+    updateGenesPlaceholder();
+  }
+
+  function setLang(l) {
+    LANG = l;
+    localStorage.setItem("gfe-lang", l);
+    applyLang();
+  }
+
   // ---------------- DOM 引用 ----------------
   const $ = (id) => document.getElementById(id);
+  const langToggle = $("langToggle");
   const speciesHidden = $("species");
   const speciesCombo = $("speciesCombo");
   const speciesToggle = $("speciesToggle");
@@ -42,7 +169,6 @@
   const divisionTabs = $("divisionTabs");
   const speciesList = $("speciesList");
   const speciesFoot = $("speciesFoot");
-
   const genesInput = $("genes");
   const fileInput = $("fileInput");
   const dropzone = $("dropzone");
@@ -71,6 +197,12 @@
   const interproSearch = $("interproSearch");
   const interproBody = $("interproBody");
   const interproEmpty = $("interproEmpty");
+  const jobControls = $("jobControls");
+  const pauseBtn = $("pauseBtn");
+  const resumeBtn = $("resumeBtn");
+  const cancelBtn = $("cancelBtn");
+  const jobList = $("jobList");
+  const jobListBody = $("jobListBody");
 
   // ---------------- 基础工具 ----------------
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -110,10 +242,10 @@
     const out = [];
     for (const line of String(text || "").split(/\r?\n/)) {
       for (const token of line.split(/[\s,;]+/)) {
-        const t = token.trim();
-        if (t && !seen.has(t)) {
-          seen.add(t);
-          out.push(t);
+        const tkn = token.trim();
+        if (tkn && !seen.has(tkn)) {
+          seen.add(tkn);
+          out.push(tkn);
         }
       }
     }
@@ -125,7 +257,6 @@
     return `${ts.slice(0, 4)}-${ts.slice(4, 6)}-${ts.slice(6, 8)} ${ts.slice(8, 10)}:${ts.slice(10, 12)}`;
   }
 
-  // 从响应头解析服务端指定的文件名（任务提交时间）
   function filenameFromResponse(resp, fallback) {
     const cd = resp.headers.get("Content-Disposition") || "";
     const m = /filename\*=UTF-8''([^;]+)/i.exec(cd) || /filename="?([^";]+)"?/i.exec(cd);
@@ -168,6 +299,27 @@
     speciesHidden.value = name;
     speciesLabel.textContent = label || name;
     speciesLabel.classList.remove("placeholder");
+    fetchExample(name);
+  }
+
+  function updateGenesPlaceholder() {
+    genesInput.placeholder = state.exampleGene ? t("input.genesPhEx", state.exampleGene) : t("input.genesPh");
+  }
+
+  async function fetchExample(species) {
+    state.exampleGene = null;
+    if (!species) {
+      updateGenesPlaceholder();
+      return;
+    }
+    try {
+      const resp = await fetch("/api/species/example?species=" + encodeURIComponent(species));
+      const data = await resp.json();
+      state.exampleGene = data.example || null;
+    } catch (e) {
+      state.exampleGene = null;
+    }
+    updateGenesPlaceholder();
   }
 
   function setSpeciesFoot(text) {
@@ -176,7 +328,7 @@
     span.textContent = text || "";
     const link = document.createElement("a");
     link.href = "#";
-    link.textContent = "手动输入";
+    link.textContent = t("manual.input");
     link.addEventListener("click", (e) => {
       e.preventDefault();
       manualSpeciesInput();
@@ -212,16 +364,16 @@
       speciesState.divisions = data.divisions || [];
       renderDivisionTabs();
       if (!speciesState.divisions.length) {
-        renderSpeciesMessage("未获取到分类列表");
-        setSpeciesFoot("可手动输入物种名");
+        renderSpeciesMessage(t("species.noDiv"));
+        setSpeciesFoot(t("manual.input"));
         return;
       }
       if (speciesPanelOpen && !speciesState.currentDivision) {
         selectDivision(speciesState.divisions[0].name);
       }
     } catch (err) {
-      renderSpeciesMessage("分类列表加载失败：" + err.message);
-      setSpeciesFoot("可手动输入物种名");
+      renderSpeciesMessage(t("species.loadFail") + err.message);
+      setSpeciesFoot(t("manual.input"));
     }
   }
 
@@ -235,31 +387,31 @@
     speciesState.query = q || "";
     const key = division + "|" + speciesState.query;
     if (speciesCache.has(key)) {
-      renderSpeciesList(speciesCache.get(key), division, speciesState.query);
+      renderSpeciesList(speciesCache.get(key));
       return;
     }
-    speciesList.innerHTML = `<div class="species-empty">加载中…</div>`;
+    speciesList.innerHTML = `<div class="species-empty">${t("species.loading")}</div>`;
     speciesFoot.innerHTML = "";
     try {
       const params = new URLSearchParams({ division, limit: "300" });
       if (q) params.set("q", q);
       const resp = await fetch("/api/species?" + params.toString());
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "加载失败");
+      if (!resp.ok) throw new Error(data.error || "load failed");
       speciesCache.set(key, data);
-      renderSpeciesList(data, division, speciesState.query);
+      renderSpeciesList(data);
     } catch (err) {
-      renderSpeciesMessage("加载失败：" + err.message);
-      setSpeciesFoot("可手动输入物种名");
+      renderSpeciesMessage(t("species.loadFail") + err.message);
+      setSpeciesFoot(t("manual.input"));
     }
   }
 
-  function renderSpeciesList(data, division, q) {
+  function renderSpeciesList(data) {
     const items = (data && data.items) || [];
     const total = (data && data.total) || 0;
     speciesList.innerHTML = "";
     if (!items.length) {
-      renderSpeciesMessage(q ? "没有匹配的物种" : "该分类下没有物种");
+      renderSpeciesMessage(t("species.empty"));
       setSpeciesFoot("");
       return;
     }
@@ -281,7 +433,7 @@
     }
     speciesList.appendChild(frag);
     const shown = items.length;
-    setSpeciesFoot(`共 ${total} 个物种${total > shown ? `，显示前 ${shown} 个` : ""}`);
+    setSpeciesFoot(`${total}${total > shown ? ` (${shown})` : ""}`);
   }
 
   function selectSpecies(item) {
@@ -292,12 +444,10 @@
   }
 
   function manualSpeciesInput() {
-    const val = window.prompt(
-      "请输入 Ensembl 物种名，例如 homo_sapiens / triticum_dicoccoides：",
-      "homo_sapiens"
-    );
+    const val = window.prompt(t("manual.prompt"), "homo_sapiens");
     if (val && val.trim()) {
       const name = val.trim();
+      state.exampleGene = null;
       setSpeciesValue(name, name);
       closeSpeciesPanel();
     }
@@ -308,13 +458,9 @@
     speciesPanelOpen = true;
     speciesToggle.setAttribute("aria-expanded", "true");
     speciesSearch.focus();
-    if (!speciesState.divisions.length) {
-      loadDivisions();
-    } else if (!speciesState.currentDivision) {
-      selectDivision(speciesState.divisions[0].name);
-    } else {
-      loadSpecies(speciesState.currentDivision, speciesSearch.value.trim());
-    }
+    if (!speciesState.divisions.length) loadDivisions();
+    else if (!speciesState.currentDivision) selectDivision(speciesState.divisions[0].name);
+    else loadSpecies(speciesState.currentDivision, speciesSearch.value.trim());
   }
 
   function closeSpeciesPanel() {
@@ -341,7 +487,6 @@
       if (aq && !String(r.panther || "").includes(aq)) return false;
       return true;
     });
-
     if (state.sortCol) {
       rows = rows.slice().sort((a, b) => {
         const av = a[state.sortCol];
@@ -367,7 +512,6 @@
     return filtered;
   }
 
-  // ---------------- 结果表格渲染 ----------------
   function updateSelectAll() {
     const filtered = getFiltered();
     const allSelected = filtered.length > 0 && filtered.every((r) => state.selected.has(r.gene_id));
@@ -384,9 +528,6 @@
     exportProteinBtn.disabled = !hasProtein;
     exportCdsBtn.disabled = !hasCds;
     interproBtn.disabled = !hasProtein;
-    interproBtn.title = hasProtein
-      ? "勾选基因后提交结构域验证"
-      : "需先勾选「获取 Protein/CDS 序列」并重新提交，然后勾选基因";
   }
 
   function renderStats() {
@@ -398,8 +539,9 @@
     const failed = state.results.filter((r) => r.error).length;
     const success = total - failed;
     statsEl.innerHTML =
-      `共 <b>${total}</b> 个基因，成功 <span class="ok-num">${success}</span>，` +
-      `失败 <span class="fail-num">${failed}</span>`;
+      `${t("stats.total")} <b>${total}</b>，` +
+      `${t("stats.success")} <span class="ok-num">${success}</span>，` +
+      `${t("stats.failed")} <span class="fail-num">${failed}</span>`;
   }
 
   function renderTable() {
@@ -419,7 +561,6 @@
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = state.selected.has(r.gene_id);
-      cb.title = r.error ? "该基因处理失败" : "";
       cb.addEventListener("change", () => {
         if (cb.checked) state.selected.add(r.gene_id);
         else state.selected.delete(r.gene_id);
@@ -466,11 +607,7 @@
     const noData = state.results.length === 0;
     const noMatch = !noData && filtered.length === 0;
     emptyState.hidden = !(noData || noMatch);
-    if (noData) {
-      emptyStateText.textContent = "暂无结果。请先输入基因 ID 并提交。";
-    } else if (noMatch) {
-      emptyStateText.textContent = "没有匹配当前筛选条件的结果。";
-    }
+    emptyStateText.textContent = noData ? t("result.empty") : noMatch ? t("result.noMatch") : "";
 
     updateSelectAll();
     renderPagination(filtered.length, totalPages);
@@ -482,7 +619,7 @@
 
     const info = document.createElement("span");
     info.className = "page-info";
-    info.textContent = `第 ${state.page} / ${totalPages} 页 · 共 ${total} 条`;
+    info.textContent = `Page ${state.page} / ${totalPages} · ${total}`;
     pagination.appendChild(info);
 
     const mkBtn = (label, disabled, targetPage) => {
@@ -501,7 +638,6 @@
     };
 
     pagination.appendChild(mkBtn("‹", state.page <= 1, state.page - 1));
-
     const pages = windowedPages(state.page, totalPages);
     let last = 0;
     for (const p of pages) {
@@ -516,7 +652,6 @@
       pagination.appendChild(b);
       last = p;
     }
-
     pagination.appendChild(mkBtn("›", state.page >= totalPages, state.page + 1));
   }
 
@@ -533,24 +668,23 @@
     const pantherSet = new Set();
     for (const r of state.results) {
       for (const part of String(r.pfam || "").split("; ")) {
-        const t = part.trim();
-        if (t && t !== "-") pfamSet.add(t);
+        const tkn = part.trim();
+        if (tkn && tkn !== "-") pfamSet.add(tkn);
       }
       for (const part of String(r.panther || "").split("; ")) {
-        const t = part.trim();
-        if (t && t !== "-") pantherSet.add(t);
+        const tkn = part.trim();
+        if (tkn && tkn !== "-") pantherSet.add(tkn);
       }
     }
-    fillSelect(pfamFilter, pfamSet, "Pfam：全部");
-    fillSelect(pantherFilter, pantherSet, "PANTHER：全部");
+    fillSelect(pfamFilter, pfamSet, "Pfam");
+    fillSelect(pantherFilter, pantherSet, "PANTHER");
   }
 
-  function fillSelect(selectEl, values, allLabel) {
-    const current = selectEl.value;
+  function fillSelect(selectEl, values, prefix) {
     selectEl.innerHTML = "";
     const all = document.createElement("option");
     all.value = "";
-    all.textContent = allLabel;
+    all.textContent = `${prefix}：${LANG === "en" ? "All" : "全部"}`;
     selectEl.appendChild(all);
     for (const v of Array.from(values).sort()) {
       const opt = document.createElement("option");
@@ -558,7 +692,73 @@
       opt.textContent = v;
       selectEl.appendChild(opt);
     }
-    selectEl.value = current;
+  }
+
+  // ---------------- 任务控制 ----------------
+  function updateJobControls(status) {
+    jobControls.hidden = !(status === "running" || status === "paused");
+    if (status === "running") {
+      pauseBtn.hidden = false;
+      resumeBtn.hidden = true;
+      cancelBtn.hidden = false;
+    } else if (status === "paused") {
+      pauseBtn.hidden = true;
+      resumeBtn.hidden = false;
+      cancelBtn.hidden = false;
+    } else {
+      jobControls.hidden = true;
+    }
+  }
+
+  async function loadJobs() {
+    try {
+      const resp = await fetch("/api/jobs");
+      const data = await resp.json();
+      const jobs = (data.jobs || []).filter((j) => j.status !== "done");
+      jobList.hidden = jobs.length === 0;
+      jobListBody.innerHTML = "";
+      if (!jobs.length) return;
+      for (const j of jobs) {
+        const row = document.createElement("div");
+        row.className = "job-item";
+        const label = document.createElement("span");
+        label.className = "job-item-label";
+        label.textContent = `${j.species || ""} · ${j.done}/${j.total} · ${j.status}`;
+        row.appendChild(label);
+        if (j.status === "paused" || j.status === "cancelled") {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn-small";
+          b.textContent = t("jobs.resume");
+          b.addEventListener("click", () => resumeJob(j.job_id));
+          row.appendChild(b);
+        }
+        jobListBody.appendChild(row);
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  async function pauseJob() {
+    if (!state.jobId) return;
+    await fetch(`/api/job/${state.jobId}/pause`, { method: "POST" });
+    state.jobStatus = "paused";
+    updateJobControls("paused");
+  }
+
+  async function resumeJob(jobId) {
+    state.jobId = jobId;
+    await fetch(`/api/job/${jobId}/resume`, { method: "POST" });
+    state.filtersBuilt = false;
+    setSubmitting(true);
+    await pollProgress(jobId);
+  }
+
+  async function cancelJob() {
+    if (!state.jobId) return;
+    await fetch(`/api/job/${state.jobId}/cancel`, { method: "POST" });
+    await pollProgress(state.jobId);
   }
 
   // ---------------- 提交与进度轮询 ----------------
@@ -568,19 +768,20 @@
     const fetchSeq = fetchSeqBox.checked;
 
     if (!species) {
-      showStatus("请先选择基因组版本", "err");
+      showStatus(t("st.needSpecies"), "err");
       speciesToggle.focus();
       return;
     }
     if (genes.length === 0) {
-      showStatus("请输入基因 ID", "err");
+      showStatus(t("st.needGenes"), "err");
       genesInput.focus();
       return;
     }
 
     setSubmitting(true);
     state.fetchSequences = fetchSeq;
-    showStatus(`已提交 ${genes.length} 个基因，处理中…`, "warn");
+    state.filtersBuilt = false;
+    showStatus(t("st.submitted", genes.length), "warn");
     try {
       const resp = await fetch("/api/lookup", {
         method: "POST",
@@ -588,10 +789,10 @@
         body: JSON.stringify({ species, genes, fetch_sequences: fetchSeq }),
       });
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "提交失败");
+      if (!resp.ok) throw new Error(data.error || "submit failed");
       state.jobId = data.job_id;
       state.timestamp = data.timestamp || "";
-      if (state.timestamp) jobTime.textContent = "任务时间：" + formatJobTime(state.timestamp);
+      if (state.timestamp) jobTime.textContent = formatJobTime(state.timestamp);
       await pollProgress(data.job_id);
     } catch (err) {
       showStatus(err.message, "err");
@@ -606,31 +807,50 @@
         const resp = await fetch(`/api/progress/${jobId}`);
         data = await resp.json();
       } catch (err) {
-        showStatus("轮询进度失败：" + err.message, "err");
+        showStatus(t("st.pollFail") + err.message, "err");
         setSubmitting(false);
         return;
       }
+      state.jobStatus = data.status;
+      state.timestamp = data.timestamp || state.timestamp;
+      if (state.timestamp) jobTime.textContent = formatJobTime(state.timestamp);
+      state.results = data.results || [];
+      if (!state.filtersBuilt && state.results.length) {
+        populateFilters();
+        state.filtersBuilt = true;
+      }
+      renderStats();
+      renderTable();
+      updateButtons();
+      updateJobControls(data.status);
+
       if (data.status === "done") {
         state.results = data.results || [];
-        state.timestamp = data.timestamp || state.timestamp;
-        if (state.timestamp) jobTime.textContent = "任务时间：" + formatJobTime(state.timestamp);
-        state.selected.clear();
-        state.page = 1;
-        state.sortCol = null;
-        state.sortDir = "asc";
         populateFilters();
         renderStats();
         renderTable();
         updateButtons();
-        const failed = data.stats.failed;
         showStatus(
-          `完成：共 ${data.stats.total} 个基因，成功 ${data.stats.success}，失败 ${failed}`,
-          failed > 0 ? "warn" : "ok"
+          t("st.done", data.stats.total, data.stats.success, data.stats.failed),
+          data.stats.failed > 0 ? "warn" : "ok"
         );
         setSubmitting(false);
+        loadJobs();
         return;
       }
-      showStatus(`处理中… 已处理 ${data.done} / ${data.total}`, "warn");
+      if (data.status === "cancelled") {
+        showStatus(t("st.cancelled", data.done, data.total), "warn");
+        setSubmitting(false);
+        loadJobs();
+        return;
+      }
+      if (data.status === "paused") {
+        showStatus(t("st.paused", data.done, data.total), "warn");
+        setSubmitting(false);
+        loadJobs();
+        return;
+      }
+      showStatus(t("st.progress", data.done, data.total), "warn");
       await sleep(800);
     }
   }
@@ -638,7 +858,7 @@
   // ---------------- 导出 ----------------
   async function exportExcel() {
     const ids = getFiltered().map((r) => r.gene_id);
-    if (!ids.length) return toast("没有可导出的行", "warn");
+    if (!ids.length) return toast(t("result.noMatch"), "warn");
     try {
       await postDownload("/api/export/excel", { job_id: state.jobId, gene_ids: ids }, "annotation.xlsx");
     } catch (err) {
@@ -648,7 +868,7 @@
 
   async function exportFasta(type) {
     const ids = getExportIds();
-    if (!ids.length) return toast("没有可导出的基因", "warn");
+    if (!ids.length) return toast(t("result.noMatch"), "warn");
     try {
       await postDownload(
         "/api/export/fasta",
@@ -660,7 +880,7 @@
     }
   }
 
-  // ---------------- InterPro 结构域验证 ----------------
+  // ---------------- InterPro ----------------
   function validEmailClient(email) {
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return false;
     const domain = email.split("@").pop().toLowerCase();
@@ -675,20 +895,19 @@
     const filtered = getFiltered().map((r) => r.gene_id);
     const sel = filtered.filter((id) => state.selected.has(id));
     if (sel.length === 0) {
-      return toast("请先在结果表中勾选基因，再提交结构域验证", "warn");
+      return toast(t("ipr.empty"), "warn");
     }
     const email = interproEmail.value.trim();
     if (!validEmailClient(email)) {
       interproEmail.focus();
-      return toast("请填写有效邮箱（不能用 example.com 等测试域名，EBI 会拒绝）", "warn");
+      return toast(t("ipr.emailHint"), "warn");
     }
 
     state.interproRows = [];
     state.interproSource = "";
     renderInterproTable();
-    interproProgress.innerHTML = `<div class="progress-text">正在获取 Ensembl 预计算注释…</div>`;
+    interproProgress.innerHTML = `<div class="progress-text">Ensembl…</div>`;
 
-    // 1) 秒级预览：Ensembl 预计算结构域（InterProScan 排队时先展示，避免干等）
     try {
       const pr = await fetch("/api/interpro/preview", {
         method: "POST",
@@ -701,14 +920,13 @@
           state.interproRows = pd.rows;
           state.interproSource = "ensembl";
           renderInterproTable();
-          interproProgress.innerHTML = `<div class="notice info">已显示 Ensembl 预计算结构域（秒级）。InterProScan 正在排队，完成后会自动替换为验证结果。</div>`;
+          interproProgress.innerHTML = `<div class="notice info">Ensembl precomputed domains shown. InterProScan is queued and will replace them.</div>`;
         }
       }
     } catch (e) {
-      /* 预览失败不影响正式提交 */
+      /* ignore */
     }
 
-    // 2) 正式提交 InterProScan
     try {
       const resp = await fetch("/api/interpro/submit", {
         method: "POST",
@@ -716,27 +934,16 @@
         body: JSON.stringify({ job_id: state.jobId, gene_ids: sel, email }),
       });
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "提交失败");
-
+      if (!resp.ok) throw new Error(data.error || "submit failed");
       if (data.mode === "ensembl") {
         if (!state.interproRows.length) state.interproRows = data.rows || [];
-        state.interproSource = "ensembl";
         renderInterproTable();
-        interproProgress.innerHTML = `<div class="notice warn">⚠ ${escapeHtml(
-          data.message || "InterProScan 暂不可用，已回退为 Ensembl 预计算结构域注释"
-        )}</div>`;
+        interproProgress.innerHTML = `<div class="notice warn">⚠ ${escapeHtml(data.message || "InterProScan unavailable")}</div>`;
         return;
       }
       await pollInterproJobs(data.jobs || []);
     } catch (err) {
-      // 保留已展示的 Ensembl 预览
-      if (state.interproRows.length) {
-        interproProgress.innerHTML = `<div class="notice warn">InterProScan 提交失败：${escapeHtml(
-          err.message
-        )}。已保留 Ensembl 预计算注释。</div>`;
-      } else {
-        interproProgress.innerHTML = `<div class="notice err">提交失败：${escapeHtml(err.message)}</div>`;
-      }
+      interproProgress.innerHTML = `<div class="notice err">${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -746,25 +953,16 @@
     const iprscanRows = [];
     for (const j of jobs) {
       if (j.interpro_job_id) {
-        statusMap.set(j.interpro_job_id, {
-          gene_id: j.gene_id,
-          transcript_id: j.transcript_id,
-          status: "queued",
-          error: "",
-        });
+        statusMap.set(j.interpro_job_id, { gene_id: j.gene_id, transcript_id: j.transcript_id, status: "queued", error: "" });
       } else {
         submitFailed.push(j);
       }
     }
-
     renderInterproProgress(statusMap, submitFailed);
 
     for (;;) {
-      const pending = [...statusMap.entries()].filter(
-        ([, info]) => info.status !== "done" && info.status !== "failed"
-      );
+      const pending = [...statusMap.entries()].filter(([, info]) => info.status !== "done" && info.status !== "failed");
       if (pending.length === 0) break;
-
       await Promise.all(
         pending.map(async ([jobId, info]) => {
           try {
@@ -791,7 +989,6 @@
           }
         })
       );
-
       renderInterproProgress(statusMap, submitFailed);
       renderInterproTable();
       if ([...statusMap.values()].every((i) => i.status === "done" || i.status === "failed")) break;
@@ -802,23 +999,17 @@
       state.interproRows = iprscanRows;
       state.interproSource = "iprscan";
       renderInterproTable();
-      interproProgress.innerHTML = `<div class="notice info">✅ InterProScan 验证完成，已更新为 InterProScan 结果。</div>`;
+      interproProgress.innerHTML = `<div class="notice info">✅ InterProScan finished.</div>`;
     } else if (state.interproRows.length) {
-      renderInterproTable();
-      interproProgress.innerHTML = `<div class="notice warn">InterProScan 暂未返回结果，当前保留 Ensembl 预计算注释。</div>`;
+      interproProgress.innerHTML = `<div class="notice warn">InterProScan did not return results; keeping Ensembl annotations.</div>`;
     } else if (submitFailed.length) {
       const first = submitFailed.find((j) => j.error);
-      interproProgress.innerHTML = `<div class="notice err">提交失败：${escapeHtml(
-        first ? first.error : "未知错误"
-      )}</div>`;
+      interproProgress.innerHTML = `<div class="notice err">${escapeHtml(first ? first.error : "unknown error")}</div>`;
     }
   }
 
   function renderInterproProgress(statusMap, submitFailed) {
-    let done = 0,
-      running = 0,
-      queued = 0,
-      failed = 0;
+    let done = 0, running = 0, queued = 0, failed = 0;
     for (const info of statusMap.values()) {
       if (info.status === "done") done++;
       else if (info.status === "running") running++;
@@ -828,24 +1019,19 @@
     failed += submitFailed.length;
     const total = statusMap.size + submitFailed.length;
     const pct = total ? Math.round((done / total) * 100) : 0;
-
     let html =
       `<div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>` +
-      `<div class="progress-text">排队中 ${queued} · 运行中 ${running} · 完成 ${done} · 失败 ${failed}（共 ${total}）</div>` +
+      `<div class="progress-text">queued ${queued} · running ${running} · done ${done} · failed ${failed} (${total})</div>` +
       `<div class="job-chips">`;
-
     const chip = (info, cls, label) =>
       `<span class="job-chip ${cls}" title="${escapeHtml(info.error || "")}">${escapeHtml(info.gene_id)} · ${label}</span>`;
-
     for (const info of statusMap.values()) {
-      if (info.status === "done") html += chip(info, "done", "完成");
-      else if (info.status === "failed") html += chip(info, "failed", "失败");
-      else if (info.status === "running") html += chip(info, "running", "运行中");
-      else html += chip(info, "queued", "排队中");
+      if (info.status === "done") html += chip(info, "done", "done");
+      else if (info.status === "failed") html += chip(info, "failed", "failed");
+      else if (info.status === "running") html += chip(info, "running", "running");
+      else html += chip(info, "queued", "queued");
     }
-    for (const f of submitFailed) {
-      html += `<span class="job-chip failed" title="${escapeHtml(f.error)}">${escapeHtml(f.gene_id)} · 提交失败</span>`;
-    }
+    for (const f of submitFailed) html += `<span class="job-chip failed">${escapeHtml(f.gene_id)} · failed</span>`;
     html += "</div>";
     interproProgress.innerHTML = html;
   }
@@ -857,37 +1043,28 @@
       const hay = `${r.gene_id} ${r.transcript_id} ${r.accession} ${r.name} ${r.type} ${r.source} ${r.interpro}`.toLowerCase();
       return hay.includes(q);
     });
-
     interproBody.innerHTML = "";
     for (const r of rows) {
       const tr = document.createElement("tr");
       for (const key of ["gene_id", "transcript_id", "accession", "name", "type", "source", "start", "stop", "interpro"]) {
         const td = document.createElement("td");
-        if (key === "gene_id" || key === "transcript_id" || key === "accession" || key === "interpro") {
-          td.className = "mono";
-        }
+        if (key === "gene_id" || key === "transcript_id" || key === "accession" || key === "interpro") td.className = "mono";
         td.textContent = r[key] == null ? "" : String(r[key]);
         tr.appendChild(td);
       }
       interproBody.appendChild(tr);
     }
-
     interproEmpty.hidden = rows.length > 0;
     exportInterproBtn.disabled = state.interproRows.length === 0;
-
     const total = state.interproRows.length;
     const genes = new Set(state.interproRows.map((r) => r.gene_id)).size;
-    interproSummary.innerHTML = total ? `共 <b>${total}</b> 条结构域记录，涉及 <b>${genes}</b> 个基因` : "";
+    interproSummary.innerHTML = total ? `${total} records · ${genes} genes` : "";
   }
 
   async function exportInterpro() {
     if (!state.interproRows.length) return;
     try {
-      await postDownload(
-        "/api/export/interpro/excel",
-        { rows: state.interproRows, job_id: state.jobId },
-        "interpro.xlsx"
-      );
+      await postDownload("/api/export/interpro/excel", { rows: state.interproRows, job_id: state.jobId }, "interpro.xlsx");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -900,16 +1077,18 @@
     const reader = new FileReader();
     reader.onload = () => {
       genesInput.value = String(reader.result || "");
-      toast(`已载入文件「${file.name}」，可继续编辑`, "info");
     };
-    reader.onerror = () => toast("读取文件失败", "error");
+    reader.onerror = () => toast("read failed", "error");
     reader.readAsText(file);
   }
 
   // ---------------- 事件绑定 ----------------
   submitBtn.addEventListener("click", submitLookup);
+  langToggle.addEventListener("click", () => setLang(LANG === "zh" ? "en" : "zh"));
+  pauseBtn.addEventListener("click", pauseJob);
+  resumeBtn.addEventListener("click", () => resumeJob(state.jobId));
+  cancelBtn.addEventListener("click", cancelJob);
 
-  // 物种下拉
   speciesToggle.addEventListener("click", (e) => {
     e.stopPropagation();
     if (speciesPanelOpen) closeSpeciesPanel();
@@ -917,7 +1096,6 @@
   });
   document.addEventListener("click", (e) => {
     if (!speciesPanelOpen) return;
-    // 用 composedPath 判断，避免点击后节点被重建导致误判为「点击外部」
     const path = typeof e.composedPath === "function" ? e.composedPath() : [];
     if (path.includes(speciesCombo) || speciesCombo.contains(e.target)) return;
     closeSpeciesPanel();
@@ -972,14 +1150,12 @@
   });
 
   interproSearch.addEventListener("input", renderInterproTable);
-
   exportExcelBtn.addEventListener("click", exportExcel);
   exportProteinBtn.addEventListener("click", () => exportFasta("protein"));
   exportCdsBtn.addEventListener("click", () => exportFasta("cds"));
   interproBtn.addEventListener("click", submitInterPro);
   exportInterproBtn.addEventListener("click", exportInterpro);
 
-  // 文件上传交互
   dropzone.addEventListener("click", () => fileInput.click());
   browseBtn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1006,8 +1182,11 @@
     fileInput.value = "";
   });
 
-  // 初始渲染
+  // ---------------- 初始化 ----------------
+  applyLang();
   renderTable();
   updateButtons();
+  updateJobControls(null);
   loadDivisions();
+  loadJobs();
 })();

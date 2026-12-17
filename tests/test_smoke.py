@@ -64,6 +64,24 @@ class PageTests(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 404)
 
+    def test_species_example(self):
+        r = self.client.get("/api/species/example?species=homo_sapiens")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["example"], "ENSG00000139618")
+
+        r = self.client.get("/api/species/example?species=unknown_species_xyz")
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.get_json()["example"])
+
+    def test_jobs_list(self):
+        r = self.client.get("/api/jobs")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("jobs", r.get_json())
+
+    def test_pause_unknown_job(self):
+        r = self.client.post("/api/job/does-not-exist/pause")
+        self.assertEqual(r.status_code, 404)
+
 
 class HelperTests(unittest.TestCase):
     def test_parse_genes_dedupes_and_trims(self):

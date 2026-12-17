@@ -1336,3 +1336,84 @@ a {
     width: 100%;
   }
 }
+
+/* ---------------- 头部右侧（语言切换） ---------------- */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lang-toggle {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.lang-toggle:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* ---------------- 任务控制按钮 ---------------- */
+.btn-danger {
+  background: #fff;
+  border-color: #e3a9a9;
+  color: var(--danger);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #fbecec;
+  border-color: #d98c8c;
+}
+
+.btn-small {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.job-controls {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.job-list {
+  margin-top: 18px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+
+.job-list-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: #3d4b59;
+  font-weight: 650;
+}
+
+.job-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  margin-bottom: 6px;
+  background: #fbfcfd;
+}
+
+.job-item-label {
+  font-size: 12px;
+  color: #3d4b59;
+  font-family: var(--mono);
+  word-break: break-all;
+}

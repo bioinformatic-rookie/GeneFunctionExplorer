@@ -7,7 +7,6 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <!-- 顶部主导航 -->
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="#top">
@@ -20,36 +19,35 @@
         </span>
         <span class="brand-name">GeneFunctionExplorer</span>
       </a>
-      <nav class="site-nav" aria-label="主导航">
-        <a href="#tool">分析工具</a>
-        <a href="#workflow">工作流程</a>
-        <a href="#help">使用说明</a>
-        <a href="/manual">使用手册</a>
-        <a href="https://rest.ensembl.org/" target="_blank" rel="noopener">Ensembl</a>
-        <a href="https://www.ebi.ac.uk/interpro/" target="_blank" rel="noopener">InterPro</a>
-      </nav>
+      <div class="header-right">
+        <nav class="site-nav" aria-label="主导航">
+          <a href="#tool" data-i18n="nav.tool">分析工具</a>
+          <a href="#workflow" data-i18n="nav.workflow">工作流程</a>
+          <a href="#help" data-i18n="nav.help">使用说明</a>
+          <a href="/manual" data-i18n="nav.manual">使用手册</a>
+          <a href="https://rest.ensembl.org/" target="_blank" rel="noopener">Ensembl</a>
+          <a href="https://www.ebi.ac.uk/interpro/" target="_blank" rel="noopener">InterPro</a>
+        </nav>
+        <button type="button" id="langToggle" class="lang-toggle" title="Switch language / 切换语言">EN</button>
+      </div>
     </div>
   </header>
 
-  <!-- 面包屑 / 版本 -->
   <div class="subbar">
     <div class="subbar-inner">
-      <span class="crumb">首页</span>
+      <span class="crumb" data-i18n="crumb.home">首页</span>
       <span class="crumb-sep">/</span>
-      <span class="crumb current">基因功能注释与结构域验证</span>
-      <span class="version-badge">v1.1</span>
+      <span class="crumb current" data-i18n="crumb.title">基因功能注释与结构域验证</span>
+      <span class="version-badge">v1.2</span>
     </div>
   </div>
 
   <main id="top">
-    <!-- 介绍区 -->
     <section class="hero">
       <div class="hero-inner">
-        <h1>基因功能注释 · 序列获取 · 结构域验证</h1>
-        <p class="lead">
-          输入基因组版本与基因列表，工具会自动检索每个基因 <strong>canonical 转录本</strong> 的
-          <strong>Pfam / PANTHER</strong> 注释、cDNA 与蛋白长度，汇成可筛选表格，并支持
-          <strong>Excel / FASTA</strong> 导出；勾选基因后还可提交 <strong>InterProScan</strong> 做结构域验证。
+        <h1 data-i18n="hero.title">基因功能注释 · 序列获取 · 结构域验证</h1>
+        <p class="lead" data-i18n="hero.lead">
+          输入基因组版本与基因列表，工具会自动检索每个基因 canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，汇成可筛选表格，并支持 Excel / FASTA 导出；勾选基因后还可提交 InterProScan 做结构域验证。
         </p>
         <div class="hero-badges">
           <span class="badge">Ensembl REST API</span>
@@ -58,50 +56,47 @@
           <span class="badge">Excel · FASTA</span>
         </div>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="#tool">开始使用</a>
-          <a class="btn" href="/manual">下载使用手册（DOCX）</a>
+          <a class="btn btn-primary" href="#tool" data-i18n="hero.start">开始使用</a>
+          <a class="btn" href="/manual" data-i18n="hero.manual">下载使用手册（DOCX）</a>
         </div>
       </div>
     </section>
 
-    <!-- 工作流程 -->
     <section class="workflow" id="workflow">
       <div class="workflow-inner">
-        <h2 class="section-title">工作流程</h2>
+        <h2 class="section-title" data-i18n="wf.title">工作流程</h2>
         <ol class="steps">
           <li>
             <span class="step-no">1</span>
-            <h3>选择基因组</h3>
-            <p>按分类树选择物种（脊椎动物、植物、真菌、后生动物、原生生物、细菌），支持中文名 / 拉丁名搜索。</p>
+            <h3 data-i18n="wf.s1t">选择基因组</h3>
+            <p data-i18n="wf.s1p">按分类树选择物种（脊椎动物、植物、真菌、后生动物、原生生物、细菌），支持中文名 / 拉丁名搜索。</p>
           </li>
           <li>
             <span class="step-no">2</span>
-            <h3>输入基因</h3>
-            <p>粘贴 gene symbol 或 Ensembl 基因 ID，或上传 .txt / .csv；可选同时获取 Protein 与 CDS 序列。</p>
+            <h3 data-i18n="wf.s2t">输入基因</h3>
+            <p data-i18n="wf.s2p">粘贴 gene symbol 或 Ensembl 基因 ID，或上传 .txt / .csv；可选同时获取 Protein 与 CDS 序列。</p>
           </li>
           <li>
             <span class="step-no">3</span>
-            <h3>查看与导出</h3>
-            <p>在结果表中筛选、排序、多选，导出 Excel 与 FASTA；勾选基因可提交结构域验证。</p>
+            <h3 data-i18n="wf.s3t">查看与导出</h3>
+            <p data-i18n="wf.s3p">在结果表中筛选、排序、多选，导出 Excel 与 FASTA；勾选基因可提交结构域验证。</p>
           </li>
         </ol>
       </div>
     </section>
 
-    <!-- 分析工具 -->
     <section class="tool" id="tool">
       <div class="tool-inner">
         <div class="tool-head">
-          <h2 class="section-title">分析工具</h2>
-          <p class="section-desc">工具在本地运行；基因数据经网络查询 Ensembl 与 EBI，不写入服务器磁盘。</p>
+          <h2 class="section-title" data-i18n="tool.title">分析工具</h2>
+          <p class="section-desc" data-i18n="tool.desc">工具在本地运行；基因数据经网络查询 Ensembl 与 EBI，任务会保存到本地，支持断点续传。</p>
         </div>
 
         <div class="layout">
-          <!-- 输入面板 -->
           <aside class="panel input-panel">
-            <h3 class="panel-title">输入</h3>
+            <h3 class="panel-title" data-i18n="input.title">输入</h3>
 
-            <label class="field-label">基因组版本 <span class="required">*</span></label>
+            <label class="field-label" data-i18n="input.species">基因组版本 <span class="required">*</span></label>
             <div class="combo" id="speciesCombo">
               <button type="button" id="speciesToggle" class="combo-toggle" aria-haspopup="listbox" aria-expanded="false">
                 <span class="combo-shape" aria-hidden="true">
@@ -116,12 +111,9 @@
               <div id="speciesPanel" class="combo-panel" hidden>
                 <div class="combo-search">
                   <span class="search-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                      <circle cx="11" cy="11" r="6"></circle>
-                      <path d="m20 20-4.5-4.5"></path>
-                    </svg>
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6"></circle><path d="m20 20-4.5-4.5"></path></svg>
                   </span>
-                  <input type="search" id="speciesSearch" placeholder="搜索物种（中文名 / 拉丁名）…" autocomplete="off">
+                  <input type="search" id="speciesSearch" data-i18n-ph="input.speciesSearch" placeholder="搜索物种（中文名 / 拉丁名）…" autocomplete="off">
                 </div>
                 <div id="divisionTabs" class="division-tabs" role="tablist"></div>
                 <div id="speciesList" class="species-list" role="listbox"></div>
@@ -129,37 +121,47 @@
               </div>
               <input type="hidden" id="species" value="">
             </div>
-            <p class="hint">按「分类 → 物种」选择，无需自己查物种名。</p>
+            <p class="hint" data-i18n="input.speciesHint">按「分类 → 物种」选择，无需自己查物种名。</p>
 
-            <label class="field-label" for="genes">基因 ID 列表 <span class="required">*</span></label>
+            <label class="field-label" for="genes" data-i18n="input.genes">基因 ID 列表 <span class="required">*</span></label>
             <textarea id="genes" class="textarea" rows="8" placeholder="每行一个基因 ID，例如 BRCA2&#10;支持 Ensembl 基因 ID 或 gene symbol"></textarea>
 
-            <div class="field-label">文件上传</div>
+            <div class="field-label" data-i18n="input.upload">文件上传</div>
             <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="上传基因列表文件">
               <input type="file" id="fileInput" accept=".txt,.csv" hidden>
-              <p class="dropzone-main">拖拽文件到这里，或 <button type="button" id="browseBtn" class="link-btn">点击选择</button></p>
-              <p class="hint">支持 .txt / .csv，一行一个基因 ID</p>
+              <p class="dropzone-main"><span data-i18n="input.drop">拖拽文件到这里，或</span> <button type="button" id="browseBtn" class="link-btn" data-i18n="input.browse">点击选择</button></p>
+              <p class="hint" data-i18n="input.dropHint">支持 .txt / .csv，一行一个基因 ID</p>
             </div>
 
             <label class="checkbox-row">
               <input type="checkbox" id="fetchSeq">
-              <span class="checkbox-text">获取 Protein/CDS 序列</span>
+              <span class="checkbox-text" data-i18n="input.fetch">获取 Protein/CDS 序列</span>
             </label>
-            <p class="hint">仅需功能注释时保持关闭</p>
+            <p class="hint" data-i18n="input.fetchHint">仅需功能注释时保持关闭</p>
 
             <button type="button" id="submitBtn" class="btn btn-primary btn-block">
-              <span class="btn-label">提交</span>
+              <span class="btn-label" data-i18n="input.submit">提交</span>
               <span class="spinner" hidden></span>
             </button>
 
             <div id="submitStatus" class="submit-status" role="status" aria-live="polite"></div>
+
+            <div class="job-controls" id="jobControls" hidden>
+              <button type="button" id="pauseBtn" class="btn" data-i18n="ctrl.pause">暂停</button>
+              <button type="button" id="resumeBtn" class="btn btn-primary" data-i18n="ctrl.resume">继续</button>
+              <button type="button" id="cancelBtn" class="btn btn-danger" data-i18n="ctrl.cancel">中断</button>
+            </div>
+
+            <div class="job-list" id="jobList" hidden>
+              <h4 class="job-list-title" data-i18n="jobs.title">已保存的任务</h4>
+              <div id="jobListBody"></div>
+            </div>
           </aside>
 
-          <!-- 结果面板 -->
           <section class="panel result-panel">
             <div class="result-header">
               <div>
-                <h3 class="panel-title">结果</h3>
+                <h3 class="panel-title" data-i18n="result.title">结果</h3>
                 <div id="jobTime" class="job-time"></div>
               </div>
               <div id="stats" class="stats" role="status"></div>
@@ -168,24 +170,24 @@
             <div class="toolbar">
               <button type="button" id="exportExcelBtn" class="btn" disabled>
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="1"></rect><path d="M3 10h18M9 4v16"></path></svg>
-                导出 Excel
+                <span data-i18n="result.exportExcel">导出 Excel</span>
               </button>
-              <button type="button" id="exportProteinBtn" class="btn" disabled title="FASTA 头格式：>gene_id|transcript_id">
+              <button type="button" id="exportProteinBtn" class="btn" disabled title="FASTA: >gene_id|transcript_id">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
-                导出 Protein fasta
+                <span data-i18n="result.exportProtein">导出 Protein fasta</span>
               </button>
-              <button type="button" id="exportCdsBtn" class="btn" disabled title="FASTA 头格式：>gene_id|transcript_id">
+              <button type="button" id="exportCdsBtn" class="btn" disabled title="FASTA: >gene_id|transcript_id">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
-                导出 CDS fasta
+                <span data-i18n="result.exportCds">导出 CDS fasta</span>
               </button>
               <button type="button" id="interproBtn" class="btn btn-accent" disabled title="需先勾选「获取 Protein/CDS 序列」并重新提交，然后勾选基因">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 3h6"></path><path d="M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"></path></svg>
-                提交结构域验证
+                <span data-i18n="result.interpro">提交结构域验证</span>
               </button>
             </div>
 
             <div class="filter-bar">
-              <input type="search" id="globalSearch" class="text-input search-input" placeholder="全局搜索关键字…" autocomplete="off">
+              <input type="search" id="globalSearch" class="text-input search-input" data-i18n-ph="result.search" placeholder="全局搜索关键字…" autocomplete="off">
               <select id="pfamFilter" class="select"><option value="">Pfam：全部</option></select>
               <select id="pantherFilter" class="select"><option value="">PANTHER：全部</option></select>
             </div>
@@ -206,7 +208,7 @@
                 <tbody id="resultBody"></tbody>
               </table>
               <div id="emptyState" class="empty-state" hidden>
-                <p id="emptyStateText">暂无结果。请先输入基因 ID 并提交。</p>
+                <p id="emptyStateText" data-i18n="result.empty">暂无结果。请先输入基因 ID 并提交。</p>
               </div>
             </div>
 
@@ -216,27 +218,26 @@
       </div>
     </section>
 
-    <!-- 结构域验证 -->
     <section class="interpro-section" id="validation">
       <div class="interpro-inner">
         <div class="tool-head">
-          <h2 class="section-title">结构域验证</h2>
-          <p class="section-desc">勾选基因后提交 InterProScan；若 EBI 暂不可用会自动回退为 Ensembl 预计算注释。</p>
+          <h2 class="section-title" data-i18n="ipr.title">结构域验证</h2>
+          <p class="section-desc" data-i18n="ipr.desc">勾选基因后提交 InterProScan；若 EBI 暂不可用会自动回退为 Ensembl 预计算注释。</p>
         </div>
 
         <div class="panel interpro-panel" id="interproPanel">
           <div class="result-header">
             <div>
-              <h3 class="panel-title">验证任务</h3>
+              <h3 class="panel-title" data-i18n="ipr.task">验证任务</h3>
               <div id="interproSummary" class="stats"></div>
             </div>
           </div>
 
           <div class="interpro-controls">
             <div class="email-field">
-              <label class="field-label" for="interproEmail">邮箱（必填，EBI 任务通知用）<span class="required">*</span></label>
+              <label class="field-label" for="interproEmail" data-i18n="ipr.email">邮箱（必填，EBI 任务通知用）<span class="required">*</span></label>
               <input type="email" id="interproEmail" class="text-input" placeholder="you@lab.edu" autocomplete="email">
-              <p class="hint">请填写真实邮箱；example.com 等测试域名会被 EBI 拒绝。</p>
+              <p class="hint" data-i18n="ipr.emailHint">请填写真实邮箱；example.com 等测试域名会被 EBI 拒绝。</p>
             </div>
           </div>
 
@@ -245,75 +246,60 @@
           <div class="toolbar">
             <button type="button" id="exportInterproBtn" class="btn" disabled>
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
-              导出验证结果 Excel
+              <span data-i18n="ipr.export">导出验证结果 Excel</span>
             </button>
           </div>
 
           <div class="filter-bar">
-            <input type="search" id="interproSearch" class="text-input search-input" placeholder="搜索验证结果（Gene ID / accession / 名称）…" autocomplete="off">
+            <input type="search" id="interproSearch" class="text-input search-input" data-i18n-ph="ipr.search" placeholder="搜索验证结果（Gene ID / accession / 名称）…" autocomplete="off">
           </div>
 
           <div class="table-wrap">
             <table id="interproTable" class="data-table">
               <thead>
                 <tr>
-                  <th>Gene ID</th>
-                  <th>Transcript ID</th>
-                  <th>Entry Accession</th>
-                  <th>Name</th>
-                  <th>Type</th>
-                  <th>Source Database</th>
-                  <th>Start</th>
-                  <th>Stop</th>
-                  <th>InterPro ID</th>
+                  <th>Gene ID</th><th>Transcript ID</th><th>Entry Accession</th><th>Name</th><th>Type</th><th>Source Database</th><th>Start</th><th>Stop</th><th>InterPro ID</th>
                 </tr>
               </thead>
               <tbody id="interproBody"></tbody>
             </table>
             <div id="interproEmpty" class="empty-state" hidden>
-              <p>尚无验证结果。请先在结果表中勾选基因并点击「提交结构域验证」。</p>
+              <p data-i18n="ipr.empty">尚无验证结果。请先在结果表中勾选基因并点击「提交结构域验证」。</p>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 使用说明 -->
     <section class="help" id="help">
       <div class="help-inner">
-        <h2 class="section-title">使用说明与常见问题</h2>
+        <h2 class="section-title" data-i18n="help.title">使用说明与常见问题</h2>
 
         <div class="faq">
           <details open>
-            <summary>如何选择基因组版本？</summary>
-            <p>点击「基因组版本」下拉框，按分类（脊椎动物 / 植物 / 真菌 / 后生动物 / 原生生物 / 细菌）选择，
-            可用中文名或拉丁名搜索；也可以点面板底部「手动输入」直接填写 Ensembl 物种名，例如 <code>homo_sapiens</code>。</p>
+            <summary data-i18n="help.q1">如何选择基因组版本？</summary>
+            <p data-i18n="help.a1">点击「基因组版本」下拉框，按分类（脊椎动物 / 植物 / 真菌 / 后生动物 / 原生生物 / 细菌）选择，可用中文名或拉丁名搜索；也可以点面板底部「手动输入」直接填写 Ensembl 物种名，例如 <code>homo_sapiens</code>。</p>
           </details>
           <details>
-            <summary>结果表格包含哪些字段？</summary>
-            <p>固定为 6 列：Gene ID、Transcript ID、Pfam、PANTHER、cDNA length (bp)、Protein length (aa)。
-            同一基因的多条 Pfam / PANTHER 注释用 <code>; </code> 分隔放在同一单元格；基因失败时以红点 + 悬停提示错误原因。</p>
+            <summary data-i18n="help.q2">结果表格包含哪些字段？</summary>
+            <p data-i18n="help.a2">固定为 6 列：Gene ID、Transcript ID、Pfam、PANTHER、cDNA length (bp)、Protein length (aa)。同一基因的多条 Pfam / PANTHER 注释用 <code>; </code> 分隔放在同一单元格。</p>
           </details>
           <details>
-            <summary>为什么导出文件名是一串数字？</summary>
-            <p>文件名使用任务提交时间 <code>YYYYMMDDHHMM</code>，便于区分不同批次。例如 <code>202612010123.xlsx</code>、
-            <code>202612010123_protein.fasta</code>、<code>202612010123_cds.fasta</code>、<code>202612010123_interpro.xlsx</code>。</p>
+            <summary data-i18n="help.q3">如何大批量查询并断点续传？</summary>
+            <p data-i18n="help.a3">工具并发处理并自动限速；任务会保存到本地，可暂停 / 继续 / 中断，关电脑后重新打开可在「已保存的任务」中继续。</p>
           </details>
           <details>
-            <summary>结构域验证为什么需要真实邮箱？</summary>
-            <p>InterProScan 由 EBI 提供，提交时必须携带邮箱用于任务通知；<code>example.com</code> 等保留测试域名会被 EBI 直接拒绝。
-            若 EBI 排队较久或临时限流，工具会先显示 Ensembl 预计算的结构域注释，待 InterProScan 返回后自动替换。</p>
+            <summary data-i18n="help.q4">结构域验证为什么需要真实邮箱？</summary>
+            <p data-i18n="help.a4">InterProScan 由 EBI 提供，提交时必须携带邮箱用于任务通知；<code>example.com</code> 等测试域名会被 EBI 拒绝。</p>
           </details>
           <details>
-            <summary>数据来源与引用</summary>
-            <p>基因与注释数据来自 <a href="https://rest.ensembl.org/" target="_blank" rel="noopener">Ensembl REST API</a>；
-            结构域验证来自 <a href="https://www.ebi.ac.uk/interpro/" target="_blank" rel="noopener">InterProScan（EBI）</a>。
-            本工具仅供科研参考，不存储用户数据。</p>
+            <summary data-i18n="help.q5">数据来源与引用</summary>
+            <p data-i18n="help.a5">基因与注释数据来自 Ensembl REST API；结构域验证来自 InterProScan（EBI）。本工具仅供科研参考。</p>
           </details>
         </div>
 
         <div class="help-actions">
-          <a class="btn" href="/manual">下载完整使用手册（DOCX，含截图）</a>
+          <a class="btn" href="/manual" data-i18n="help.manual">下载完整使用手册（DOCX，含截图）</a>
         </div>
       </div>
     </section>
@@ -323,20 +309,20 @@
     <div class="footer-inner">
       <div class="footer-col">
         <h4>GeneFunctionExplorer</h4>
-        <p>本地单机 Web 工具 · v1.1</p>
+        <p data-i18n="footer.tag">本地单机 Web 工具 · v1.2</p>
       </div>
       <div class="footer-col">
-        <h4>数据来源</h4>
+        <h4 data-i18n="footer.data">数据来源</h4>
         <a href="https://rest.ensembl.org/" target="_blank" rel="noopener">Ensembl REST API</a>
         <a href="https://www.ebi.ac.uk/interpro/" target="_blank" rel="noopener">InterProScan (EBI)</a>
       </div>
       <div class="footer-col">
-        <h4>文档</h4>
-        <a href="/manual">使用手册（DOCX）</a>
+        <h4 data-i18n="footer.docs">文档</h4>
+        <a href="/manual" data-i18n="footer.manual">使用手册（DOCX）</a>
         <a href="https://www.ensembl.org/info/about/species.html" target="_blank" rel="noopener">Ensembl 物种列表</a>
       </div>
     </div>
-    <div class="footer-bottom">数据来自 Ensembl 与 InterPro/EBI 公共接口，仅供科研参考。</div>
+    <div class="footer-bottom" data-i18n="footer.note">数据来自 Ensembl 与 InterPro/EBI 公共接口，仅供科研参考。</div>
   </footer>
 
   <script src="/static/app.js"></script>

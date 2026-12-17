@@ -11,6 +11,9 @@ GeneFunctionExplorer.zip
 dist/
 build/
 
+# 运行时任务数据（断点续传 / 离线缓存，不入库）
+data/
+
 # 临时 / 预览
 .dsh-office-*
 *.tmp

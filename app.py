@@ -1,20 +1,28 @@
 # -*- coding: utf-8 -*-
 """
-基因功能注释 · 序列获取 · 结构域验证工具 —— 后端
-==================================================
-技术栈：Python 3.10+ / Flask / requests / openpyxl
-外部数据源：Ensembl REST API、InterProScan REST API
+GeneFunctionExplorer —— 基因功能注释 · 序列获取 · 结构域验证工具
+================================================================
+后端：Flask + requests + openpyxl
+数据源：Ensembl REST API、InterProScan REST API
 
-运行：python app.py  （或 flask --app app run）
-访问：http://127.0.0.1:5000
+v1.2 新增：
+  - 并发查询（ThreadPoolExecutor + 全局限速），大幅提升大批量基因处理速度
+  - 磁盘持久化（断点续传 / 离线缓存）：任务与结果保存到 data/jobs/
+  - 任务暂停 / 恢复 / 中断，工作日志记录
+  - 物种基因 ID 示例
+
+运行：python app.py  （或 gunicorn -c gunicorn.conf.py wsgi:app）
 """
 
 import io
+import json
 import os
 import re
 import threading
 import time
+import traceback
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import requests
@@ -33,7 +41,7 @@ from openpyxl.utils import get_column_letter
 app = Flask(__name__)
 
 # ---------------------------------------------------------------------------
-# 常量与配置
+# 配置
 # ---------------------------------------------------------------------------
 ENSEMBLE_BASE = "https://rest.ensembl.org"
 INTERPRO_RUN = "https://www.ebi.ac.uk/Tools/services/rest/iprscan5/run"
@@ -42,12 +50,15 @@ INTERPRO_RESULT_TSV = "https://www.ebi.ac.uk/Tools/services/rest/iprscan5/result
 
 REQUEST_TIMEOUT = 25          # 单次请求超时（秒）
 MAX_RETRIES = 1               # 超时/5xx 时额外重试次数
-RATE_LIMIT_DELAY = 0.0        # 大量基因时可在两次请求间插入的秒数（默认 0）
+MAX_WORKERS = int(os.environ.get("GFE_WORKERS", "8"))   # 并发线程数
+MAX_RPS = float(os.environ.get("GFE_RPS", "12"))        # 全局请求速率上限（次/秒）
 
-# Ensembl 基因 ID 形如 ENSG00000139618（ENS + 物种代码 + G + 数字）
+DATA_DIR = os.path.join(app.root_path, "data")
+JOBS_DIR = os.path.join(DATA_DIR, "jobs")
+os.makedirs(JOBS_DIR, exist_ok=True)
+
 ENSEMBL_GENE_ID_RE = re.compile(r"^ENS[A-Z0-9]*G\d+$", re.IGNORECASE)
 
-# 邮箱校验：EBI 会拒绝 @example.com / @example.org 等保留测试域名
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 BLOCKED_EMAIL_DOMAINS = {
     "example.com", "example.org", "example.net",
@@ -55,7 +66,6 @@ BLOCKED_EMAIL_DOMAINS = {
 }
 BLOCKED_EMAIL_ADDRS = {"your@email.com"}
 
-# 基因组分类（Ensembl 的 6 个 division），用于前端树状下拉
 DIVISIONS = [
     ("EnsemblVertebrates", "脊椎动物", "🐟"),
     ("EnsemblPlants", "植物", "🌱"),
@@ -66,14 +76,32 @@ DIVISIONS = [
 ]
 DIVISION_NAMES = {d[0] for d in DIVISIONS}
 
-# 物种列表缓存（division -> {ts, data}），避免反复请求 Ensembl
+# 常见物种的基因 ID 示例（用于「选择基因组后展示示例基因 ID」）
+SPECIES_EXAMPLE_GENES = {
+    "homo_sapiens": "ENSG00000139618",
+    "mus_musculus": "ENSMUSG00000041147",
+    "rattus_norvegicus": "ENSRNOG00000010418",
+    "danio_rerio": "ENSDARG00000035311",
+    "drosophila_melanogaster": "FBgn0033983",
+    "caenorhabditis_elegans": "WBGene00003001",
+    "arabidopsis_thaliana": "AT1G01010",
+    "oryza_sativa": "Os01g0100100",
+    "zea_mays": "Zm00001eb001720",
+    "triticum_aestivum": "TraesCS3A02G021200",
+    "triticum_dicoccoides": "TRIDC3AG060410",
+    "solanum_lycopersicum": "Solyc01g005440",
+    "glycine_max": "Glyma.01G000200",
+    "saccharomyces_cerevisiae": "YAL001C",
+    "escherichia_coli_str_k_12_substr_mg1655": "b0001",
+    "chlamydomonas_reinhardtii": "Cre01.g000050",
+    "plasmodium_falciparum_3d7": "PF3D7_0100100",
+}
+
 SPECIES_CACHE = {}
 SPECIES_LOCK = threading.Lock()
 SPECIES_TTL = 24 * 3600
 
-# InterProScan 分析来源 -> 结构域「类型」映射（用于验证结果表格的 type 列）
 SOURCE_TYPE_MAP = {
-    # InterProScan 的 analysis 名
     "Pfam": "domain",
     "Pfam-A": "domain",
     "SMART": "domain",
@@ -106,11 +134,6 @@ SOURCE_TYPE_MAP = {
     "Seg": "region",
 }
 
-# 内存存储：job_id -> 处理任务（用于进度轮询、导出、InterPro 提交）
-JOB_STORE = {}
-STORE_LOCK = threading.Lock()
-
-# 结果表格固定列序（第 6 节）
 RESULT_HEADERS = [
     "Gene ID",
     "Transcript ID",
@@ -120,15 +143,40 @@ RESULT_HEADERS = [
     "Protein length (aa)",
 ]
 
+# 任务内存索引 + 磁盘持久化
+JOB_STORE = {}            # job_id -> job dict
+STORE_LOCK = threading.Lock()
+
+# 运行时控制（不落盘）：job_id -> {"pause": Event, "cancel": Event}
+CONTROLS = {}
+CONTROLS_LOCK = threading.Lock()
+RUNNERS = set()
+RUNNERS_LOCK = threading.Lock()
+
+# 全局请求限速（Ensembl 公平使用约 15 req/s）
+_RATE_LOCK = threading.Lock()
+_RATE_NEXT = [0.0]
+
 
 # ---------------------------------------------------------------------------
 # 工具函数
 # ---------------------------------------------------------------------------
+def _throttle():
+    if MAX_RPS <= 0:
+        return
+    with _RATE_LOCK:
+        now = time.time()
+        wait = _RATE_NEXT[0] - now
+        if wait > 0:
+            time.sleep(wait)
+        _RATE_NEXT[0] = time.time() + 1.0 / MAX_RPS
+
+
 def http_get(session, url, *, headers=None, params=None, retries=MAX_RETRIES):
-    """带重试的 GET；超时或 5xx 重试一次，仍失败则抛出异常。"""
     last_err = None
     for attempt in range(retries + 1):
         try:
+            _throttle()
             resp = session.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT)
             if resp.status_code >= 500:
                 raise requests.HTTPError("HTTP %s" % resp.status_code)
@@ -141,10 +189,10 @@ def http_get(session, url, *, headers=None, params=None, retries=MAX_RETRIES):
 
 
 def http_post(url, *, data=None, timeout=60, retries=MAX_RETRIES):
-    """带重试的 POST；超时或 5xx 重试一次，仍失败则抛出异常。"""
     last_err = None
     for attempt in range(retries + 1):
         try:
+            _throttle()
             resp = requests.post(url, data=data, timeout=timeout)
             if resp.status_code >= 500:
                 raise requests.HTTPError("HTTP %s" % resp.status_code)
@@ -157,21 +205,17 @@ def http_post(url, *, data=None, timeout=60, retries=MAX_RETRIES):
 
 
 def fasta_to_seq(fasta_text):
-    """把 FASTA 文本（可能含头部）转为纯序列字符串。"""
     if not fasta_text:
         return ""
     lines = fasta_text.strip().splitlines()
-    seq = "".join(line.strip() for line in lines if not line.startswith(">"))
-    return seq
+    return "".join(line.strip() for line in lines if not line.startswith(">"))
 
 
 def wrap_seq(seq, width=60):
-    """按每 width 个字符换行。"""
     return "\n".join(seq[i : i + width] for i in range(0, len(seq), width))
 
 
 def extract_xml_error(text):
-    """从 EBI 的 XML 错误体中抽出 description，取不到则返回纯文本。"""
     if not text:
         return ""
     m = re.search(r"<description>(.*?)</description>", text, re.S | re.I)
@@ -193,20 +237,116 @@ def valid_email(email):
 
 
 def job_timestamp(job):
-    """任务提交时间（YYYYMMDDHHMM），用于导出文件命名。"""
     return (job or {}).get("timestamp") or datetime.now().strftime("%Y%m%d%H%M")
+
+
+# ---------------------------------------------------------------------------
+# 任务持久化（断点续传 / 离线缓存）
+# ---------------------------------------------------------------------------
+def _job_path(job_id):
+    return os.path.join(JOBS_DIR, job_id + ".json")
+
+
+def _log_path(job_id):
+    return os.path.join(JOBS_DIR, job_id + ".log")
+
+
+def save_job(job):
+    path = _job_path(job["id"])
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def load_jobs_from_disk():
+    with STORE_LOCK:
+        for fn in os.listdir(JOBS_DIR):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(JOBS_DIR, fn), encoding="utf-8") as f:
+                    job = json.load(f)
+                if job.get("id"):
+                    # 崩溃前仍在运行/排队 -> 标记为暂停，等待用户恢复
+                    if job.get("status") in ("running", "queued"):
+                        job["status"] = "paused"
+                    JOB_STORE[job["id"]] = job
+            except Exception:  # noqa: BLE001
+                continue
 
 
 def get_job(job_id):
     with STORE_LOCK:
-        return JOB_STORE.get(job_id)
+        job = JOB_STORE.get(job_id)
+    if job is not None:
+        return job
+    path = _job_path(job_id)
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                job = json.load(f)
+            with STORE_LOCK:
+                JOB_STORE[job_id] = job
+            return job
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def get_control(job_id):
+    with CONTROLS_LOCK:
+        c = CONTROLS.get(job_id)
+        if c is None:
+            c = {"pause": threading.Event(), "cancel": threading.Event()}
+            CONTROLS[job_id] = c
+        return c
+
+
+def append_log(job, message):
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    line = "[%s] %s" % (ts, message)
+    with STORE_LOCK:
+        logs = job.setdefault("log", [])
+        logs.append(line)
+        if len(logs) > 2000:
+            job["log"] = logs[-2000:]
+    try:
+        with open(_log_path(job["id"]), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:  # noqa: BLE001
+        pass
+
+
+def set_job_status(job_id, status):
+    job = get_job(job_id)
+    if not job:
+        return
+    with STORE_LOCK:
+        job["status"] = status
+        job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_job(job)
+
+
+def finalize_job(job_id, cancelled=False):
+    job = get_job(job_id)
+    if not job:
+        return
+    with STORE_LOCK:
+        job["status"] = "cancelled" if cancelled else "done"
+        job["done"] = sum(1 for r in (job.get("results") or []) if r)
+        job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_job(job)
+    append_log(
+        job,
+        ("任务已中断" if cancelled else "任务完成") + "：完成 %d/%d" % (job["done"], job["total"]),
+    )
 
 
 # ---------------------------------------------------------------------------
-# 物种列表（树状分类下拉）
+# 物种列表与示例
 # ---------------------------------------------------------------------------
 def get_species_for_division(division):
-    """按 Ensembl division 拉取物种列表（带 24h 内存缓存）。"""
     now = time.time()
     with SPECIES_LOCK:
         cached = SPECIES_CACHE.get(division)
@@ -240,19 +380,12 @@ def get_species_for_division(division):
 # Ensembl 基因 / 注释 / 序列
 # ---------------------------------------------------------------------------
 def resolve_gene(session, species, gene_id):
-    """查找基因：Ensembl gene ID 走 /lookup/id，否则先 /lookup/symbol，失败回退 /lookup/id。"""
     headers = {"Content-Type": "application/json"}
     params = {"expand": "1"}
     if ENSEMBL_GENE_ID_RE.match(gene_id):
-        candidates = [
-            f"/lookup/id/{gene_id}",
-            f"/lookup/symbol/{species}/{gene_id}",
-        ]
+        candidates = [f"/lookup/id/{gene_id}", f"/lookup/symbol/{species}/{gene_id}"]
     else:
-        candidates = [
-            f"/lookup/symbol/{species}/{gene_id}",
-            f"/lookup/id/{gene_id}",
-        ]
+        candidates = [f"/lookup/symbol/{species}/{gene_id}", f"/lookup/id/{gene_id}"]
     for path in candidates:
         try:
             resp = http_get(session, ENSEMBLE_BASE + path, headers=headers, params=params)
@@ -268,7 +401,6 @@ def resolve_gene(session, species, gene_id):
 
 
 def get_canonical_transcript(gene_data):
-    """只取 is_canonical == 1 的那一个 transcript。"""
     for tr in gene_data.get("Transcript") or []:
         if tr.get("is_canonical") == 1:
             return tr
@@ -276,7 +408,6 @@ def get_canonical_transcript(gene_data):
 
 
 def fetch_protein_features(session, translation_id):
-    """获取某蛋白（translation）的全部结构域/功能位点（含 Pfam、PANTHER 等）。"""
     url = f"{ENSEMBLE_BASE}/overlap/translation/{translation_id}"
     headers = {"Content-Type": "application/json"}
     resp = http_get(session, url, headers=headers)
@@ -286,7 +417,6 @@ def fetch_protein_features(session, translation_id):
 
 
 def extract_domain_annotations(features, feature_type):
-    """从 protein feature 中提取指定 type 的 primary_id + description。"""
     parts = []
     for f in features:
         if f.get("type") != feature_type:
@@ -300,11 +430,6 @@ def extract_domain_annotations(features, feature_type):
 
 
 def fetch_sequence(session, transcript_id, seq_type):
-    """获取 CDS / protein 序列（FASTA 文本）。
-
-    注意：序列端点必须用 `Accept: text/x-fasta`；若同时带上
-    `Content-Type: application/json`，Ensembl 会返回 JSON 而非 FASTA。
-    """
     url = f"{ENSEMBLE_BASE}/sequence/id/{transcript_id}"
     headers = {"Accept": "text/x-fasta"}
     params = {"type": seq_type}
@@ -315,7 +440,6 @@ def fetch_sequence(session, transcript_id, seq_type):
 
 
 def process_gene(session, species, gene_id, fetch_sequences):
-    """处理单个基因，任何失败只记录到 error 字段，不抛出、不中断整体。"""
     result = {
         "gene_id": gene_id,
         "transcript_id": "",
@@ -328,14 +452,12 @@ def process_gene(session, species, gene_id, fetch_sequences):
         "protein_seq": None,
         "cds_seq": None,
     }
-    # 1) 查找基因
     try:
         gene_data = resolve_gene(session, species, gene_id)
     except Exception as exc:  # noqa: BLE001
         result["error"] = "查找失败: %s" % exc
         return result
 
-    # 2) 取 canonical 转录本
     tr = get_canonical_transcript(gene_data)
     if tr is None:
         result["error"] = "未找到 canonical 转录本"
@@ -348,7 +470,6 @@ def process_gene(session, species, gene_id, fetch_sequences):
     result["protein_length"] = (tr.get("Translation") or {}).get("length")
     result["cdna_length"] = tr.get("length")
 
-    # 3) 功能注释（Pfam / PANTHER：一次请求 + type 过滤）
     errors = []
     if translation_id:
         try:
@@ -360,7 +481,6 @@ def process_gene(session, species, gene_id, fetch_sequences):
             result["panther"] = "-"
             errors.append("结构域注释获取失败: %s" % exc)
 
-    # 4) 可选：抓取序列
     if fetch_sequences:
         try:
             result["protein_seq"] = fasta_to_seq(fetch_sequence(session, tid, "protein"))
@@ -381,7 +501,6 @@ def process_gene(session, species, gene_id, fetch_sequences):
 
 
 def public_result(result):
-    """去掉内存中的序列 / 内部字段，仅把展示所需字段返回给前端。"""
     out = {
         k: v
         for k, v in result.items()
@@ -393,7 +512,6 @@ def public_result(result):
 
 
 def parse_genes(raw):
-    """解析基因 ID 列表：去重、去空白、忽略空行、支持逗号分隔。"""
     if isinstance(raw, str):
         raw = raw.splitlines()
     seen, genes = set(), []
@@ -406,29 +524,99 @@ def parse_genes(raw):
     return genes
 
 
-def run_lookup_job(job_id, species, genes, fetch_sequences):
-    """在后台线程中逐个处理基因，更新进度。"""
-    session = requests.Session()
-    results = []
-    with STORE_LOCK:
-        job = JOB_STORE.get(job_id)
-    if job is None:
+# ---------------------------------------------------------------------------
+# 任务执行（并发 + 可暂停/中断/续传）
+# ---------------------------------------------------------------------------
+def run_lookup_job(job_id):
+    job = get_job(job_id)
+    if not job:
         return
-    for idx, gene in enumerate(genes, start=1):
-        results.append(process_gene(session, species, gene, fetch_sequences))
-        with STORE_LOCK:
-            job["done"] = idx
-            job["results"] = list(results)
-        if RATE_LIMIT_DELAY > 0:
-            time.sleep(RATE_LIMIT_DELAY)
+    ctrl = get_control(job_id)
+    species = job["species"]
+    genes = job["genes"]
+    fetch = job["fetch_sequences"]
+
     with STORE_LOCK:
-        job["done"] = len(genes)
-        job["results"] = results
-        job["status"] = "done"
+        results = job.setdefault("results", [None] * len(genes))
+        if len(results) < len(genes):
+            results += [None] * (len(genes) - len(results))
+            job["results"] = results
+        job["done"] = sum(1 for r in results if r)
+
+    append_log(job, "任务启动：%d 个基因，并发线程 %d，限速 %.1f req/s" % (len(genes), MAX_WORKERS, MAX_RPS))
+
+    pending = [i for i, r in enumerate(job["results"]) if r is None]
+    if not pending:
+        finalize_job(job_id, cancelled=ctrl["cancel"].is_set())
+        return
+
+    def process_one(index):
+        c = get_control(job_id)
+        while c["pause"].is_set() and not c["cancel"].is_set():
+            time.sleep(0.5)
+        if c["cancel"].is_set():
+            return None
+        sess = requests.Session()
+        try:
+            return process_gene(sess, species, genes[index], fetch)
+        finally:
+            sess.close()
+
+    executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+    try:
+        futures = {}
+        for index in pending:
+            futures[executor.submit(process_one, index)] = index
+
+        for fut in as_completed(futures):
+            index = futures[fut]
+            if ctrl["cancel"].is_set():
+                continue
+            try:
+                res = fut.result()
+            except Exception as exc:  # noqa: BLE001
+                res = {
+                    "gene_id": genes[index],
+                    "transcript_id": "",
+                    "translation_id": "",
+                    "pfam": "-",
+                    "panther": "-",
+                    "cdna_length": None,
+                    "protein_length": None,
+                    "error": "处理异常: %s" % exc,
+                    "protein_seq": None,
+                    "cds_seq": None,
+                }
+            if res is not None:
+                with STORE_LOCK:
+                    job["results"][index] = res
+                    job["done"] = sum(1 for r in job["results"] if r)
+                    save_job(job)
+    finally:
+        executor.shutdown(wait=True)
+
+    finalize_job(job_id, cancelled=ctrl["cancel"].is_set())
+
+
+def start_runner(job_id):
+    with RUNNERS_LOCK:
+        if job_id in RUNNERS:
+            return
+        RUNNERS.add(job_id)
+
+    def _run():
+        try:
+            run_lookup_job(job_id)
+        finally:
+            with RUNNERS_LOCK:
+                RUNNERS.discard(job_id)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
 
 
 # ---------------------------------------------------------------------------
-# 页面路由
+# 页面
 # ---------------------------------------------------------------------------
 @app.route("/")
 def index():
@@ -437,13 +625,11 @@ def index():
 
 @app.route("/healthz")
 def healthz():
-    """健康检查端点，供容器编排 / 负载均衡器探活。"""
     return jsonify({"status": "ok"})
 
 
 @app.route("/manual")
 def manual():
-    """下载使用手册（DOCX）。"""
     return send_from_directory(
         os.path.join(app.root_path, "docs"),
         "使用手册.docx",
@@ -457,7 +643,6 @@ def manual():
 # ---------------------------------------------------------------------------
 @app.route("/api/species", methods=["GET"])
 def api_species():
-    """无参返回分类列表；带 division 返回该分类下的物种（支持 q 搜索 + limit）。"""
     division = (request.args.get("division") or "").strip()
     q = (request.args.get("q") or "").strip().lower()
     try:
@@ -493,8 +678,15 @@ def api_species():
     )
 
 
+@app.route("/api/species/example", methods=["GET"])
+def api_species_example():
+    species = (request.args.get("species") or "").strip()
+    example = SPECIES_EXAMPLE_GENES.get(species)
+    return jsonify({"species": species, "example": example or None})
+
+
 # ---------------------------------------------------------------------------
-# 基因注释处理
+# 任务：创建 / 进度 / 控制 / 列表 / 日志
 # ---------------------------------------------------------------------------
 @app.route("/api/lookup", methods=["POST"])
 def api_lookup():
@@ -512,66 +704,151 @@ def api_lookup():
     now = datetime.now()
     job_id = str(uuid.uuid4())
     timestamp = now.strftime("%Y%m%d%H%M")
+    job = {
+        "id": job_id,
+        "status": "queued",
+        "species": species,
+        "genes": genes,
+        "fetch_sequences": fetch_sequences,
+        "total": len(genes),
+        "done": 0,
+        "results": [None] * len(genes),
+        "timestamp": timestamp,
+        "created_at": now.isoformat(timespec="seconds"),
+        "updated_at": now.isoformat(timespec="seconds"),
+        "error": "",
+        "log": [],
+    }
     with STORE_LOCK:
-        JOB_STORE[job_id] = {
-            "status": "running",
-            "species": species,
-            "fetch_sequences": fetch_sequences,
-            "total": len(genes),
-            "done": 0,
-            "results": [],
-            "created_at": now.isoformat(timespec="seconds"),
-            "timestamp": timestamp,
-        }
-    thread = threading.Thread(
-        target=run_lookup_job,
-        args=(job_id, species, genes, fetch_sequences),
-        daemon=True,
-    )
-    thread.start()
+        JOB_STORE[job_id] = job
+        save_job(job)
+    append_log(job, "任务已创建：%d 个基因，物种 %s" % (len(genes), species))
+    start_runner(job_id)
     return jsonify({"job_id": job_id, "total": len(genes), "timestamp": timestamp})
 
 
 @app.route("/api/progress/<job_id>", methods=["GET"])
 def api_progress(job_id):
-    with STORE_LOCK:
-        job = JOB_STORE.get(job_id)
-        if job is None:
-            return jsonify({"error": "任务不存在"}), 404
-        status = job["status"]
-        done = job["done"]
-        total = job["total"]
-        results = list(job["results"])
-        fetch_sequences = job["fetch_sequences"]
-        timestamp = job.get("timestamp")
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    results = [r for r in (job.get("results") or []) if r]
     payload = {
-        "status": status,
-        "done": done,
-        "total": total,
-        "fetch_sequences": fetch_sequences,
-        "timestamp": timestamp,
+        "status": job.get("status"),
+        "done": sum(1 for r in (job.get("results") or []) if r),
+        "total": job.get("total"),
+        "fetch_sequences": job.get("fetch_sequences", False),
+        "timestamp": job.get("timestamp"),
+        "cancelled": job.get("status") == "cancelled",
+        "results": [public_result(r) for r in results],
     }
-    if status == "done":
-        payload["results"] = [public_result(r) for r in results]
-        failed = sum(1 for r in results if r["error"])
-        payload["stats"] = {
-            "total": total,
-            "success": total - failed,
-            "failed": failed,
-        }
+    failed = sum(1 for r in results if r.get("error"))
+    payload["stats"] = {
+        "total": job.get("total", 0),
+        "success": len(results) - failed,
+        "failed": failed,
+    }
     return jsonify(payload)
+
+
+@app.route("/api/jobs", methods=["GET"])
+def api_jobs():
+    with STORE_LOCK:
+        items = []
+        for jid, j in JOB_STORE.items():
+            items.append(
+                {
+                    "job_id": jid,
+                    "species": j.get("species"),
+                    "status": j.get("status"),
+                    "total": j.get("total"),
+                    "done": sum(1 for r in (j.get("results") or []) if r),
+                    "timestamp": j.get("timestamp"),
+                    "created_at": j.get("created_at"),
+                    "updated_at": j.get("updated_at"),
+                }
+            )
+    items.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    return jsonify({"jobs": items})
+
+
+@app.route("/api/job/<job_id>/log", methods=["GET"])
+def api_job_log(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    log_path = _log_path(job_id)
+    lines = []
+    if os.path.exists(log_path):
+        with open(log_path, encoding="utf-8") as f:
+            lines = [line.rstrip("\n") for line in f.readlines()[-500:]]
+    return jsonify({"log": lines})
+
+
+@app.route("/api/job/<job_id>/pause", methods=["POST"])
+def api_pause(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    ctrl = get_control(job_id)
+    ctrl["pause"].set()
+    set_job_status(job_id, "paused")
+    append_log(job, "任务已暂停（可恢复）")
+    return jsonify({"ok": True, "status": "paused"})
+
+
+@app.route("/api/job/<job_id>/resume", methods=["POST"])
+def api_resume(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    ctrl = get_control(job_id)
+    ctrl["pause"].clear()
+    ctrl["cancel"].clear()
+    set_job_status(job_id, "running")
+    append_log(job, "任务已恢复")
+    start_runner(job_id)
+    return jsonify({"ok": True, "status": "running"})
+
+
+@app.route("/api/job/<job_id>/cancel", methods=["POST"])
+def api_cancel(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    ctrl = get_control(job_id)
+    ctrl["cancel"].set()
+    ctrl["pause"].clear()
+    set_job_status(job_id, "cancelled")
+    append_log(job, "任务已中断（保留已完成结果）")
+    return jsonify({"ok": True, "status": "cancelled"})
+
+
+@app.route("/api/job/<job_id>", methods=["DELETE"])
+def api_delete_job(job_id):
+    with STORE_LOCK:
+        JOB_STORE.pop(job_id, None)
+    with CONTROLS_LOCK:
+        CONTROLS.pop(job_id, None)
+    for p in (_job_path(job_id), _log_path(job_id)):
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except OSError:  # noqa: BLE001
+            pass
+    return jsonify({"ok": True})
 
 
 # ---------------------------------------------------------------------------
 # 导出：Excel / FASTA（文件名 = 任务提交时间 YYYYMMDDHHMM）
 # ---------------------------------------------------------------------------
 def get_job_results(job_id, gene_ids=None):
-    """取出某任务的结果；可按 gene_id 列表过滤（None 表示全部）。"""
-    with STORE_LOCK:
-        job = JOB_STORE.get(job_id)
-    if job is None or job["status"] != "done":
+    job = get_job(job_id)
+    if not job:
         return None
-    results = job["results"]
+    results = [r for r in (job.get("results") or []) if r]
+    if not results:
+        return None
     if gene_ids is not None:
         wanted = set(gene_ids)
         results = [r for r in results if r["gene_id"] in wanted]
@@ -591,7 +868,6 @@ def build_excel(headers, rows, sheet_title):
         cell.alignment = Alignment(horizontal="center", vertical="center")
     for row in rows:
         ws.append(row)
-    # 列宽：依据表头与内容长度自适应（带上下限）
     for col_idx, header in enumerate(headers, start=1):
         max_len = len(str(header))
         for row in rows:
@@ -611,7 +887,7 @@ def api_export_excel():
     job = get_job(payload.get("job_id"))
     results = get_job_results(payload.get("job_id"), payload.get("gene_ids"))
     if results is None:
-        return jsonify({"error": "任务不存在或尚未完成"}), 404
+        return jsonify({"error": "任务不存在或暂无结果"}), 404
     rows = [
         [
             r["gene_id"],
@@ -638,21 +914,20 @@ def api_export_excel():
 @app.route("/api/export/fasta", methods=["POST"])
 def api_export_fasta():
     payload = request.get_json(force=True, silent=True) or {}
-    seq_type = payload.get("type")  # 'protein' | 'cds'
+    seq_type = payload.get("type")
     if seq_type not in ("protein", "cds"):
         return jsonify({"error": "序列类型不合法"}), 400
     job = get_job(payload.get("job_id"))
     results = get_job_results(payload.get("job_id"), payload.get("gene_ids"))
     if results is None:
-        return jsonify({"error": "任务不存在或尚未完成"}), 404
+        return jsonify({"error": "任务不存在或暂无结果"}), 404
     seq_key = "protein_seq" if seq_type == "protein" else "cds_seq"
     lines = []
     for r in results:
         seq = r.get(seq_key)
         if not seq:
             continue
-        header = f">{r['gene_id']}|{r['transcript_id'] or 'no_transcript'}"
-        lines.append(header)
+        lines.append(f">{r['gene_id']}|{r['transcript_id'] or 'no_transcript'}")
         lines.append(wrap_seq(seq))
     if not lines:
         return jsonify({"error": "没有可导出的序列，请先勾选「获取序列」重新提交"}), 400
@@ -703,11 +978,7 @@ def api_interpro_submit():
             )
             continue
         fasta = f">{r['gene_id']}|{r['transcript_id'] or 'no_transcript'}\n{wrap_seq(seq)}\n"
-        data = {
-            "email": email,
-            "title": "GeneFunctionExplorer %s" % r["gene_id"],
-            "sequence": fasta,
-        }
+        data = {"email": email, "title": "GeneFunctionExplorer %s" % r["gene_id"], "sequence": fasta}
         try:
             resp = http_post(INTERPRO_RUN, data=data)
             if resp.status_code == 200 and (resp.text or "").strip():
@@ -745,7 +1016,6 @@ def api_interpro_submit():
                 }
             )
 
-    # 全部提交失败 → 回退到 Ensembl 预计算的 InterPro 结构域注释，保证功能可用
     if jobs and not any_success and any(r.get("protein_seq") for r in results):
         rows = ensembl_feature_rows(results)
         message = "InterProScan 暂不可用"
@@ -758,7 +1028,6 @@ def api_interpro_submit():
 
 
 def ensembl_feature_rows(results):
-    """用 Ensembl 预计算蛋白特征构造验证结果行（InterProScan 不可用时回退）。"""
     session = requests.Session()
     rows = []
     for r in results:
@@ -792,7 +1061,6 @@ def ensembl_feature_rows(results):
 
 @app.route("/api/interpro/preview", methods=["POST"])
 def api_interpro_preview():
-    """秒级返回 Ensembl 预计算结构域，供前端在 InterProScan 排队时先展示结果。"""
     payload = request.get_json(force=True, silent=True) or {}
     results = get_job_results(payload.get("job_id"), payload.get("gene_ids"))
     if results is None:
@@ -802,7 +1070,6 @@ def api_interpro_preview():
 
 @app.route("/api/interpro/status/<job_id>", methods=["GET"])
 def api_interpro_status(job_id):
-    """EBI 的 status 端点返回纯文本（QUEUED/RUNNING/FINISHED...），不能要求 JSON。"""
     url = INTERPRO_STATUS.format(job_id=job_id)
     try:
         resp = requests.get(url, timeout=REQUEST_TIMEOUT)
@@ -821,7 +1088,6 @@ def api_interpro_status(job_id):
 
 
 def parse_seq_name(name):
-    """把 'gene_id|transcript_id' 解析回两个字段。"""
     if "|" in name:
         gene, transcript = name.split("|", 1)
         return gene, transcript
@@ -920,6 +1186,9 @@ def api_export_interpro_excel():
     )
 
 
+# 启动时恢复磁盘上的任务
+load_jobs_from_disk()
+
+
 if __name__ == "__main__":
-    # 单机本地运行；debug=False 避免重载导致后台线程重复
     app.run(host="127.0.0.1", port=5000, debug=False, threaded=True)
