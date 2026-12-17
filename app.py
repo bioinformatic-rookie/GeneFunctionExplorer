@@ -50,7 +50,7 @@ INTERPRO_RESULT_TSV = "https://www.ebi.ac.uk/Tools/services/rest/iprscan5/result
 
 REQUEST_TIMEOUT = 25          # 单次请求超时（秒）
 MAX_RETRIES = 1               # 超时/5xx 时额外重试次数
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 MAX_WORKERS = int(os.environ.get("GFE_WORKERS", "12"))  # 并发线程数
 MAX_RPS = float(os.environ.get("GFE_RPS", "14"))        # 全局请求速率上限（次/秒）
 MAX_GENE_ATTEMPTS = 5                                   # 单个基因最多查找/重试次数
