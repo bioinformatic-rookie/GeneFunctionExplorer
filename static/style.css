@@ -1417,3 +1417,47 @@ a {
   font-family: var(--mono);
   word-break: break-all;
 }
+
+/* ---------------- v1.3：测速 / 归类总结 / 知识注释 ---------------- */
+.speed-info {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--accent-dark);
+  font-family: var(--mono);
+  min-height: 16px;
+}
+
+.summary-section {
+  background: #fff;
+  border-top: 1px solid var(--line-soft);
+}
+
+.summary-inner,
+.knowledge-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 28px 24px 32px;
+}
+
+.knowledge-section {
+  background: var(--bg-soft);
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.knowledge-summary {
+  white-space: pre-wrap;
+  background: #f7fafc;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #2f3d4a;
+  margin: 12px 0;
+  font-family: var(--font);
+}
+
+#knowledgeStatus {
+  margin-bottom: 4px;
+}

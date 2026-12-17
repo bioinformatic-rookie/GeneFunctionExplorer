@@ -1,5 +1,16 @@
 # 更新日志
 
+## v1.3 — 2026-12-18
+
+- **实时测速 + ETA**：显示平均每基因耗时、基因/分钟速率与预计剩余时间。
+- **基因 ID 示例更完善**：常见物种内置示例，未收录物种自动从 Ensembl 动态取一个示例基因 ID。
+- **批量提速**：线程级 Session 连接复用 + 并发提升到 12 + 全局限速 14 req/s。
+- **自动归类总结**：运行完成后自动按 Pfam / PANTHER 归类整理，可导出归类总结 Excel。
+- **知识注释**：对接 UniProt、InterPro、NCBI Gene、Europe PMC，汇总结构域功能、介绍与参考文献，可导出文本。
+- **自动重试 + 技术报告**：完成后自动识别失败基因并重试 1 次；生成可导出技术报告（含失败明细、耗时、日志）。
+- **桌面快捷方式 + 应用图标**：`static/icon.png/.ico` + `create_desktop_shortcut.ps1`。
+- 新接口：`/api/summary/<id>`、`/api/export/summary/excel`、`/api/report/<id>`、`/api/knowledge/<id>`、`/api/export/knowledge/text`。
+
 ## v1.2 — 2026-12-17
 
 - **国际化**：右上角新增中 / 英文切换，界面与主要提示双语。

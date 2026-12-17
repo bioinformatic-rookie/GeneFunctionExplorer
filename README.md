@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#贡献)
 [![CI](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml/badge.svg)](https://github.com/bioinformatic-rookie/GeneFunctionExplorer/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-v1.2-0062a3)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.3-0062a3)](CHANGELOG.md)
 
 ![GeneFunctionExplorer 首页](docs/screenshots/01-home.png)
 
@@ -46,6 +46,11 @@ Ensembl canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，�
   Pfam / PANTHER 注释与 cDNA / 蛋白长度。
 - **批量并发 + 断点续传**：并发处理并自动限速，大幅提升大批量查询速度；任务与结果持久化到本地，
   支持暂停 / 继续 / 中断、工作日志，关电脑后重新打开可继续。
+- **实时测速 + ETA**：运行时显示平均每基因耗时、基因/分钟速率与剩余时间预估。
+- **归类总结**：完成后自动按 Pfam / PANTHER 归类整理，可导出归类总结 Excel。
+- **知识注释**：对接 UniProt / InterPro / NCBI / Europe PMC，汇总结构域功能、介绍与参考文献，可导出文本。
+- **自动重试 + 技术报告**：完成后自动识别失败基因并重试 1 次，生成可导出的技术报告。
+- **桌面快捷方式**：一键创建带自定义图标的桌面快捷方式，双击即可启动。
 - **可筛选表格**：全局搜索、Pfam / PANTHER 下拉筛选、cDNA / Protein 长度数值排序、
   分页（每页 20 行）、多选勾选、失败原因鼠标悬停查看。
 - **导出**：Excel（.xlsx，单 sheet，表头加粗带背景色、列宽自适应）、Protein / CDS FASTA
@@ -79,6 +84,14 @@ Ensembl canonical 转录本的 Pfam / PANTHER 注释、cDNA 与蛋白长度，�
 2. 进入 `GeneFunctionExplorer` 文件夹
 3. 双击 **`start.bat`** —— 首次运行会自动创建 `.venv`、安装依赖并启动服务
 4. 在本机浏览器打开 **http://127.0.0.1:5000**
+
+**创建桌面快捷方式（可选）**：在项目目录运行
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\create_desktop_shortcut.ps1
+```
+
+桌面上会出现带自定义图标的 `GeneFunctionExplorer` 快捷方式，双击即可启动。
 
 ### 方式二：命令行（Windows / macOS / Linux）
 
@@ -162,6 +175,7 @@ GeneFunctionExplorer/
 │   └── gene-function-explorer.service # systemd 服务示例
 ├── requirements.txt          # 依赖清单
 ├── start.bat                 # Windows 一键启动
+├── create_desktop_shortcut.ps1 # 创建桌面快捷方式（含图标）
 ├── test_local.py             # 联网端到端测试脚本
 ├── tests/
 │   └── test_smoke.py         # 离线冒烟测试（CI 使用）
@@ -170,7 +184,8 @@ GeneFunctionExplorer/
 ├── templates/index.html      # 单页前端
 ├── static/
 │   ├── style.css             # 主题样式
-│   └── app.js                # 前端交互逻辑
+│   ├── app.js                # 前端交互逻辑
+│   ├── icon.png / icon.ico   # 应用图标
 ├── examples/sample_genes.txt # 测试示例：BRCA2 / TP53 / EGFR
 ├── data/                     # 运行时任务数据（断点续传/离线缓存，gitignored）
 ├── CHANGELOG.md              # 更新日志
@@ -181,6 +196,7 @@ GeneFunctionExplorer/
     ├── README.md             # 手册/截图生成说明
     ├── screenshots/          # 界面截图
     ├── build_manual.py       # 手册生成脚本
+    ├── make_icon.py          # 应用图标生成脚本
     ├── make_screenshots.mjs  # 截图自动化脚本
     └── requirements-docs.txt # 生成手册所需依赖
 ```

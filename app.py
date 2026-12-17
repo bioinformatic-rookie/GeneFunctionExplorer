@@ -50,8 +50,10 @@ INTERPRO_RESULT_TSV = "https://www.ebi.ac.uk/Tools/services/rest/iprscan5/result
 
 REQUEST_TIMEOUT = 25          # 单次请求超时（秒）
 MAX_RETRIES = 1               # 超时/5xx 时额外重试次数
-MAX_WORKERS = int(os.environ.get("GFE_WORKERS", "8"))   # 并发线程数
-MAX_RPS = float(os.environ.get("GFE_RPS", "12"))        # 全局请求速率上限（次/秒）
+APP_VERSION = "1.3.0"
+MAX_WORKERS = int(os.environ.get("GFE_WORKERS", "12"))  # 并发线程数
+MAX_RPS = float(os.environ.get("GFE_RPS", "14"))        # 全局请求速率上限（次/秒）
+MAX_AUTO_RETRY = 1                                      # 完成后自动重试失败基因的次数
 
 DATA_DIR = os.path.join(app.root_path, "data")
 JOBS_DIR = os.path.join(DATA_DIR, "jobs")
@@ -100,6 +102,7 @@ SPECIES_EXAMPLE_GENES = {
 SPECIES_CACHE = {}
 SPECIES_LOCK = threading.Lock()
 SPECIES_TTL = 24 * 3600
+SPECIES_TAXIDS = {}   # species name -> taxon id（用于 UniProt organism 过滤）
 
 SOURCE_TYPE_MAP = {
     "Pfam": "domain",
@@ -170,6 +173,49 @@ def _throttle():
         if wait > 0:
             time.sleep(wait)
         _RATE_NEXT[0] = time.time() + 1.0 / MAX_RPS
+
+
+_THREAD_SESSION = threading.local()
+
+
+def get_thread_session():
+    """每线程复用一个 requests.Session（连接池复用，避免每个基因重新 TLS 握手）。"""
+    s = getattr(_THREAD_SESSION, "session", None)
+    if s is None:
+        s = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=64, pool_maxsize=64)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        _THREAD_SESSION.session = s
+    return s
+
+
+def job_timing(job):
+    """计算已用时间 / 平均每基因耗时 / 剩余时间预估。"""
+    started = job.get("started_ts")
+    if not started:
+        return {"elapsed_seconds": 0, "avg_seconds": 0, "eta_seconds": 0,
+                "genes_per_minute": 0, "remaining": job.get("total", 0) - job.get("done", 0)}
+    finished = job.get("finished_ts")
+    now = finished if finished else time.time()
+    paused_total = job.get("paused_total", 0.0)
+    paused_ts = job.get("paused_ts")
+    if paused_ts:
+        now = paused_ts
+    elapsed = max(0.0, now - started - paused_total)
+    done = sum(1 for r in (job.get("results") or []) if r)
+    total = job.get("total", 0)
+    remaining = max(0, total - done)
+    avg = (elapsed / done) if done > 0 else 0
+    eta = avg * remaining
+    gpm = (done / elapsed * 60) if elapsed > 0 else 0
+    return {
+        "elapsed_seconds": round(elapsed, 1),
+        "avg_seconds": round(avg, 2),
+        "eta_seconds": round(eta, 1),
+        "genes_per_minute": round(gpm, 1),
+        "remaining": remaining,
+    }
 
 
 def http_get(session, url, *, headers=None, params=None, retries=MAX_RETRIES):
@@ -336,11 +382,19 @@ def finalize_job(job_id, cancelled=False):
         job["status"] = "cancelled" if cancelled else "done"
         job["done"] = sum(1 for r in (job.get("results") or []) if r)
         job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        job["finished_ts"] = time.time()
+        if job.get("paused_ts"):
+            job["paused_total"] = job.get("paused_total", 0.0) + (time.time() - job["paused_ts"])
+            job["paused_ts"] = None
         save_job(job)
     append_log(
         job,
         ("任务已中断" if cancelled else "任务完成") + "：完成 %d/%d" % (job["done"], job["total"]),
     )
+    try:
+        write_report(job_id)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -362,9 +416,12 @@ def get_species_for_division(division):
     resp.raise_for_status()
     species = []
     for s in resp.json().get("species") or []:
+        nm = s.get("name") or ""
+        if nm and s.get("taxon_id"):
+            SPECIES_TAXIDS[nm] = s.get("taxon_id")
         species.append(
             {
-                "name": s.get("name") or "",
+                "name": nm,
                 "display_name": s.get("display_name") or s.get("name") or "",
                 "common_name": s.get("common_name") or "",
                 "assembly": s.get("assembly") or "",
@@ -542,58 +599,67 @@ def run_lookup_job(job_id):
             results += [None] * (len(genes) - len(results))
             job["results"] = results
         job["done"] = sum(1 for r in results if r)
+        if not job.get("started_ts"):
+            job["started_ts"] = time.time()
+        job.setdefault("paused_total", 0.0)
+        job.pop("paused_ts", None)
+        job.setdefault("retries", 0)
+        save_job(job)
 
     append_log(job, "任务启动：%d 个基因，并发线程 %d，限速 %.1f req/s" % (len(genes), MAX_WORKERS, MAX_RPS))
 
-    pending = [i for i, r in enumerate(job["results"]) if r is None]
-    if not pending:
-        finalize_job(job_id, cancelled=ctrl["cancel"].is_set())
-        return
+    while True:
+        pending = [i for i, r in enumerate(job["results"]) if r is None]
+        if not pending:
+            break
 
-    def process_one(index):
-        c = get_control(job_id)
-        while c["pause"].is_set() and not c["cancel"].is_set():
-            time.sleep(0.5)
-        if c["cancel"].is_set():
-            return None
-        sess = requests.Session()
+        def process_one(index):
+            c = get_control(job_id)
+            while c["pause"].is_set() and not c["cancel"].is_set():
+                time.sleep(0.5)
+            if c["cancel"].is_set():
+                return None
+            return process_gene(get_thread_session(), species, genes[index], fetch)
+
+        executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
         try:
-            return process_gene(sess, species, genes[index], fetch)
+            futures = {executor.submit(process_one, index): index for index in pending}
+            for fut in as_completed(futures):
+                index = futures[fut]
+                if ctrl["cancel"].is_set():
+                    continue
+                try:
+                    res = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    res = {
+                        "gene_id": genes[index], "transcript_id": "", "translation_id": "",
+                        "pfam": "-", "panther": "-", "cdna_length": None, "protein_length": None,
+                        "error": "处理异常: %s" % exc, "protein_seq": None, "cds_seq": None,
+                    }
+                if res is not None:
+                    with STORE_LOCK:
+                        job["results"][index] = res
+                        job["done"] = sum(1 for r in job["results"] if r)
+                        job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                        save_job(job)
         finally:
-            sess.close()
+            executor.shutdown(wait=True)
 
-    executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
-    try:
-        futures = {}
-        for index in pending:
-            futures[executor.submit(process_one, index)] = index
+        if ctrl["cancel"].is_set():
+            break
 
-        for fut in as_completed(futures):
-            index = futures[fut]
-            if ctrl["cancel"].is_set():
-                continue
-            try:
-                res = fut.result()
-            except Exception as exc:  # noqa: BLE001
-                res = {
-                    "gene_id": genes[index],
-                    "transcript_id": "",
-                    "translation_id": "",
-                    "pfam": "-",
-                    "panther": "-",
-                    "cdna_length": None,
-                    "protein_length": None,
-                    "error": "处理异常: %s" % exc,
-                    "protein_seq": None,
-                    "cds_seq": None,
-                }
-            if res is not None:
-                with STORE_LOCK:
-                    job["results"][index] = res
-                    job["done"] = sum(1 for r in job["results"] if r)
-                    save_job(job)
-    finally:
-        executor.shutdown(wait=True)
+        # 自动识别失败基因并重试一次
+        failed_idx = [i for i, r in enumerate(job["results"]) if r and r.get("error")]
+        if failed_idx and job.get("retries", 0) < MAX_AUTO_RETRY:
+            job["retries"] = job.get("retries", 0) + 1
+            with STORE_LOCK:
+                for i in failed_idx:
+                    job["results"][i] = None
+                job["done"] = sum(1 for r in job["results"] if r)
+                save_job(job)
+            append_log(job, "自动重试 %d 个失败基因（第 %d 次）" % (len(failed_idx), job["retries"]))
+            continue
+        break
 
     finalize_job(job_id, cancelled=ctrl["cancel"].is_set())
 
@@ -678,13 +744,6 @@ def api_species():
     )
 
 
-@app.route("/api/species/example", methods=["GET"])
-def api_species_example():
-    species = (request.args.get("species") or "").strip()
-    example = SPECIES_EXAMPLE_GENES.get(species)
-    return jsonify({"species": species, "example": example or None})
-
-
 # ---------------------------------------------------------------------------
 # 任务：创建 / 进度 / 控制 / 列表 / 日志
 # ---------------------------------------------------------------------------
@@ -748,6 +807,8 @@ def api_progress(job_id):
         "success": len(results) - failed,
         "failed": failed,
     }
+    payload["timing"] = job_timing(job)
+    payload["retries"] = job.get("retries", 0)
     return jsonify(payload)
 
 
@@ -792,7 +853,12 @@ def api_pause(job_id):
         return jsonify({"error": "任务不存在"}), 404
     ctrl = get_control(job_id)
     ctrl["pause"].set()
-    set_job_status(job_id, "paused")
+    with STORE_LOCK:
+        if not job.get("paused_ts"):
+            job["paused_ts"] = time.time()
+        job["status"] = "paused"
+        job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_job(job)
     append_log(job, "任务已暂停（可恢复）")
     return jsonify({"ok": True, "status": "paused"})
 
@@ -805,7 +871,13 @@ def api_resume(job_id):
     ctrl = get_control(job_id)
     ctrl["pause"].clear()
     ctrl["cancel"].clear()
-    set_job_status(job_id, "running")
+    with STORE_LOCK:
+        if job.get("paused_ts"):
+            job["paused_total"] = job.get("paused_total", 0.0) + (time.time() - job["paused_ts"])
+            job["paused_ts"] = None
+        job["status"] = "running"
+        job["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        save_job(job)
     append_log(job, "任务已恢复")
     start_runner(job_id)
     return jsonify({"ok": True, "status": "running"})
@@ -1184,6 +1256,452 @@ def api_export_interpro_excel():
         download_name="%s_interpro.xlsx" % job_timestamp(job),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+
+# ===========================================================================
+# v1.3 扩展：归类总结 / 技术报告 / 知识注释
+# ===========================================================================
+import platform  # noqa: E402
+
+KNOWLEDGE_DIR = os.path.join(DATA_DIR, "knowledge")
+os.makedirs(KNOWLEDGE_DIR, exist_ok=True)
+EXAMPLE_CACHE_PATH = os.path.join(DATA_DIR, "example_genes.json")
+_KNOW_CACHE = {}
+_KNOW_LOCK = threading.Lock()
+_IPR_CACHE = {}
+_IPR_LOCK = threading.Lock()
+_EXAMPLE_LOCK = threading.Lock()
+
+
+# -------------------------- 示例基因动态回退 -------------------------------
+def _load_example_cache():
+    try:
+        with open(EXAMPLE_CACHE_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def resolve_example_gene(species):
+    """优先用内置示例表；未收录的物种尝试从 Ensembl 动态取一个基因 ID。"""
+    if species in SPECIES_EXAMPLE_GENES:
+        return SPECIES_EXAMPLE_GENES[species]
+    with _EXAMPLE_LOCK:
+        cache = _load_example_cache()
+    if species in cache:
+        return cache[species]
+    example = None
+    try:
+        headers = {"Content-Type": "application/json"}
+        r = requests.get(ENSEMBLE_BASE + "/info/assembly/" + species, headers=headers, timeout=20)
+        if r.status_code == 200:
+            asm = r.json()
+            chroms = []
+            for reg in asm.get("top_level_region") or []:
+                name = reg.get("name") or ""
+                length = reg.get("length") or 0
+                if reg.get("coord_system") == "chromosome" and length > 100000:
+                    chroms.append((name, length))
+            if not chroms:
+                for reg in asm.get("top_level_region") or []:
+                    name = reg.get("name") or ""
+                    length = reg.get("length") or 0
+                    if name and length > 100000:
+                        chroms.append((name, length))
+            if chroms:
+                chrom = sorted(chroms, key=lambda x: -x[1])[0][0]
+                rr = requests.get(
+                    ENSEMBLE_BASE + "/overlap/region/%s/%s:1-1000000" % (species, chrom),
+                    headers=headers, params={"feature": "gene"}, timeout=20)
+                if rr.status_code == 200:
+                    arr = rr.json()
+                    if isinstance(arr, list) and arr:
+                        gid = arr[0].get("id") or arr[0].get("gene_id")
+                        if gid:
+                            example = gid
+    except Exception:  # noqa: BLE001
+        example = None
+    if example:
+        with _EXAMPLE_LOCK:
+            cache = _load_example_cache()
+            cache[species] = example
+            try:
+                with open(EXAMPLE_CACHE_PATH, "w", encoding="utf-8") as f:
+                    json.dump(cache, f, ensure_ascii=False)
+            except OSError:
+                pass
+    return example
+
+
+@app.route("/api/species/example", methods=["GET"])
+def api_species_example():
+    species = (request.args.get("species") or "").strip()
+    example = resolve_example_gene(species) if species else None
+    return jsonify({"species": species, "example": example})
+
+
+# ------------------------------- 归类总结 -----------------------------------
+def _parse_domain_parts(cell):
+    parts = []
+    for p in str(cell or "").split("; "):
+        p = p.strip()
+        if not p or p == "-":
+            continue
+        acc = p.split(" ", 1)[0]
+        name = p[len(acc):].strip()
+        parts.append((acc, name))
+    return parts
+
+
+def build_summary(job):
+    results = [r for r in (job.get("results") or []) if r]
+    total = len(results)
+    failed = sum(1 for r in results if r.get("error"))
+    success = total - failed
+    pfam = {}
+    panther = {}
+    for r in results:
+        if r.get("error"):
+            continue
+        for acc, name in _parse_domain_parts(r.get("pfam")):
+            g = pfam.setdefault(acc, {"accession": acc, "name": name, "genes": []})
+            if r["gene_id"] not in g["genes"]:
+                g["genes"].append(r["gene_id"])
+            if name and not g["name"]:
+                g["name"] = name
+        for acc, name in _parse_domain_parts(r.get("panther")):
+            g = panther.setdefault(acc, {"accession": acc, "name": name, "genes": []})
+            if r["gene_id"] not in g["genes"]:
+                g["genes"].append(r["gene_id"])
+            if name and not g["name"]:
+                g["name"] = name
+
+    def _lst(d):
+        out = [{"accession": g["accession"], "name": g["name"], "count": len(g["genes"]), "genes": g["genes"]}
+               for g in d.values()]
+        out.sort(key=lambda x: (-x["count"], x["accession"]))
+        return out
+
+    unannotated = [r["gene_id"] for r in results if not r.get("error")
+                   and r.get("pfam") == "-" and r.get("panther") == "-"]
+    failed_genes = [{"gene_id": r["gene_id"], "error": r.get("error", "")}
+                    for r in results if r.get("error")]
+    return {"total": total, "success": success, "failed": failed,
+            "pfam": _lst(pfam), "panther": _lst(panther),
+            "unannotated": unannotated, "failed_genes": failed_genes}
+
+
+@app.route("/api/summary/<job_id>", methods=["GET"])
+def api_summary(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    return jsonify(build_summary(job))
+
+
+@app.route("/api/export/summary/excel", methods=["POST"])
+def api_export_summary_excel():
+    payload = request.get_json(force=True, silent=True) or {}
+    job = get_job(payload.get("job_id"))
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    s = build_summary(job)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "归类总结"
+    ws.append(["GeneFunctionExplorer 归类总结"])
+    ws.append(["任务时间", job_timestamp(job)])
+    ws.append(["物种", job.get("species", "")])
+    ws.append(["基因总数", s["total"]])
+    ws.append(["成功", s["success"]])
+    ws.append(["失败", s["failed"]])
+    ws.append([])
+    ws.append(["Pfam 结构域", "描述", "基因数", "基因列表"])
+    for g in s["pfam"]:
+        ws.append([g["accession"], g["name"], g["count"], "; ".join(g["genes"])])
+    ws.append([])
+    ws.append(["PANTHER 家族", "描述", "基因数", "基因列表"])
+    for g in s["panther"]:
+        ws.append([g["accession"], g["name"], g["count"], "; ".join(g["genes"])])
+    ws.append([])
+    ws.append(["未注释基因", "; ".join(s["unannotated"])])
+    for i, w in enumerate([20, 40, 10, 80], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws2 = wb.create_sheet("失败基因")
+    ws2.append(["Gene ID", "Error"])
+    for f in s["failed_genes"]:
+        ws2.append([f["gene_id"], f["error"]])
+    ws2.column_dimensions["A"].width = 22
+    ws2.column_dimensions["B"].width = 80
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name="%s_summary.xlsx" % job_timestamp(job),
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+# ------------------------------- 技术报告 -----------------------------------
+def _report_path(job_id):
+    return os.path.join(JOBS_DIR, job_id + ".report.txt")
+
+
+def build_report(job):
+    s = build_summary(job)
+    t = job_timing(job)
+    lines = []
+    lines.append("GeneFunctionExplorer 技术报告 v%s" % APP_VERSION)
+    lines.append("=" * 60)
+    lines.append("任务 ID: %s" % job.get("id"))
+    lines.append("提交时间: %s" % job.get("created_at", ""))
+    lines.append("最后更新: %s" % job.get("updated_at", ""))
+    lines.append("物种: %s" % job.get("species", ""))
+    lines.append("状态: %s" % job.get("status"))
+    lines.append("基因数: %d | 已完成: %d | 成功: %d | 失败: %d" % (s["total"], job.get("done", 0), s["success"], s["failed"]))
+    lines.append("自动重试次数: %d" % job.get("retries", 0))
+    lines.append("耗时: %.1fs | 平均每基因: %.2fs | 速率: %.1f 基因/分钟 | 剩余预估: %.1fs" % (
+        t["elapsed_seconds"], t["avg_seconds"], t["genes_per_minute"], t["eta_seconds"]))
+    lines.append("并发线程: %d | 限速: %.1f req/s | 请求超时: %ds | 重试: %d 次" % (
+        MAX_WORKERS, MAX_RPS, REQUEST_TIMEOUT, MAX_RETRIES))
+    lines.append("Python: %s | 平台: %s" % (platform.python_version(), platform.platform()))
+    lines.append("数据源: https://rest.ensembl.org ; https://www.ebi.ac.uk/interpro/")
+    lines.append("")
+    lines.append("失败基因明细:")
+    if s["failed_genes"]:
+        for f in s["failed_genes"]:
+            lines.append("  - %s: %s" % (f["gene_id"], f["error"]))
+    else:
+        lines.append("  (无)")
+    lines.append("")
+    lines.append("未注释基因: %s" % ("; ".join(s["unannotated"]) if s["unannotated"] else "(无)"))
+    lines.append("")
+    lines.append("工作日志:")
+    for line in (job.get("log") or [])[-200:]:
+        lines.append("  " + line)
+    return "\n".join(lines) + "\n"
+
+
+def write_report(job_id):
+    job = get_job(job_id)
+    if not job:
+        return
+    try:
+        with open(_report_path(job_id), "w", encoding="utf-8") as f:
+            f.write(build_report(job))
+    except OSError:  # noqa: BLE001
+        pass
+
+
+@app.route("/api/report/<job_id>", methods=["GET"])
+def api_report(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    text = build_report(job)
+    buf = io.BytesIO(text.encode("utf-8"))
+    return send_file(buf, as_attachment=True, download_name="%s_report.txt" % job_timestamp(job),
+                     mimetype="text/plain")
+
+
+# ---------------------------- 知识注释（UniProt/InterPro/NCBI） -------------
+def _uniprot_for_gene(gene, species=None):
+    try:
+        q = "gene_exact:%s" % gene
+        tid = SPECIES_TAXIDS.get(species or "")
+        if tid:
+            q += " AND organism_id:%s" % tid
+        r = requests.get(
+            "https://rest.uniprot.org/uniprotkb/search",
+            params={"query": q, "format": "json", "size": 1,
+                    "fields": "accession,protein_name,length,cc_function,xref_interpro,organism_name"},
+            timeout=20)
+        if r.status_code != 200:
+            return {}
+        hits = (r.json() or {}).get("results") or []
+        if not hits:
+            return {}
+        h = hits[0]
+        name = ((((h.get("proteinDescription") or {}).get("recommendedName") or {}).get("fullName") or {})
+                .get("value") or "")
+        func = ""
+        for c in h.get("comments") or []:
+            if c.get("commentType") == "FUNCTION":
+                texts = c.get("texts") or []
+                func = " ".join(t.get("value", "") for t in texts if isinstance(t, dict))
+                break
+        iprs = []
+        for x in h.get("uniProtKBCrossReferences") or []:
+            if x.get("database") == "InterPro":
+                for p in x.get("properties") or []:
+                    if p.get("key") == "id" and p.get("value"):
+                        iprs.append(p["value"])
+        return {"accession": h.get("primaryAccession") or "", "protein_name": name,
+                "function": func[:1200], "length": (h.get("sequence") or {}).get("length"),
+                "interpro": list(dict.fromkeys(iprs))[:8],
+                "organism": ((h.get("organism") or {}).get("scientificName") or "")}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _interpro_entry(ipr_id):
+    with _IPR_LOCK:
+        if ipr_id in _IPR_CACHE:
+            return _IPR_CACHE[ipr_id]
+    res = {"id": ipr_id, "name": "", "type": "", "description": ""}
+    try:
+        r = requests.get("https://www.ebi.ac.uk/interpro/api/entry/interpro/%s/" % ipr_id,
+                         headers={"Accept": "application/json"}, timeout=20)
+        if r.status_code == 200:
+            js = r.json()
+            meta = js.get("metadata") if isinstance(js, dict) else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            desc = meta.get("description") or ""
+            if isinstance(desc, list):
+                desc = " ".join(str(d) for d in desc)
+            res = {"id": ipr_id, "name": meta.get("name") or "",
+                   "type": meta.get("type") or "", "description": str(desc)[:700]}
+    except Exception:  # noqa: BLE001
+        pass
+    with _IPR_LOCK:
+        _IPR_CACHE[ipr_id] = res
+    return res
+
+
+def _ncbi_gene(gene):
+    try:
+        r = requests.get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+                         params={"db": "gene", "term": "%s[Sym]" % gene, "retmode": "json", "retmax": 1},
+                         timeout=15)
+        ids = ((r.json().get("esearchresult") or {}).get("idlist") or [])
+        if not ids:
+            return {}
+        s = requests.get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+                         params={"db": "gene", "id": ids[0], "retmode": "json"}, timeout=15)
+        d = ((s.json().get("result") or {}).get(ids[0]) or {})
+        return {"gene_id": ids[0], "description": d.get("description") or "",
+                "summary": (d.get("summary") or "")[:800]}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _europepmc_refs(gene):
+    try:
+        r = requests.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                         params={"query": gene, "format": "json", "pageSize": 3}, timeout=15)
+        hits = (r.json().get("resultList") or {}).get("result") or []
+        refs = []
+        for h in hits[:3]:
+            refs.append({"title": h.get("title") or "", "authors": h.get("authorString") or "",
+                         "year": h.get("pubYear") or "", "pmid": h.get("pmid") or "",
+                         "doi": h.get("doi") or ""})
+        return refs
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def build_knowledge_row(species, gene):
+    uni = _uniprot_for_gene(gene, species)
+    domains = []
+    for ipr in uni.get("interpro", []):
+        e = _interpro_entry(ipr)
+        if e.get("name") or e.get("description"):
+            domains.append(e)
+    ncbi = _ncbi_gene(gene)
+    refs = _europepmc_refs(gene)
+    return {"gene_id": gene, "uniprot": uni.get("accession", ""),
+            "protein_name": uni.get("protein_name", ""), "function": uni.get("function", ""),
+            "domains": domains, "ncbi": ncbi, "refs": refs,
+            "organism": uni.get("organism", "")}
+
+
+def build_knowledge_summary(rows):
+    annotated = sum(1 for r in rows if r.get("uniprot") or r.get("domains") or r.get("ncbi"))
+    counts = {}
+    for r in rows:
+        for d in r.get("domains") or []:
+            nm = d.get("name") or d.get("id")
+            if nm:
+                counts[nm] = counts.get(nm, 0) + 1
+    top = sorted(counts.items(), key=lambda x: -x[1])[:5]
+    lines = ["知识注释总结", "-" * 40,
+             "共处理 %d 个基因，其中 %d 个获得 UniProt/InterPro/NCBI 注释。" % (len(rows), annotated)]
+    if top:
+        lines.append("主要结构域：" + "；".join("%s（%d 个基因）" % (k, v) for k, v in top))
+    funcs = [r.get("function") for r in rows if r.get("function")]
+    if funcs:
+        lines.append("功能要点：" + funcs[0][:400])
+    lines.append("注：以上信息汇总自 UniProt、InterPro、NCBI Gene 与 Europe PMC，仅供科研参考。")
+    return "\n".join(lines)
+
+
+def compute_knowledge(job, limit=20):
+    results = [r for r in (job.get("results") or []) if r and not r.get("error")]
+    gene_ids = [r["gene_id"] for r in results][:limit]
+    rows = []
+    with _KNOW_LOCK:
+        cached = dict(_KNOW_CACHE)
+    missing = [g for g in gene_ids if g not in cached]
+    if missing:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = {ex.submit(build_knowledge_row, job.get("species", ""), g): g for g in missing}
+            for f in as_completed(futs):
+                g = futs[f]
+                try:
+                    cached[g] = f.result()
+                except Exception:  # noqa: BLE001
+                    cached[g] = {"gene_id": g, "uniprot": "", "protein_name": "", "function": "",
+                                 "domains": [], "ncbi": {}, "refs": [], "organism": ""}
+        with _KNOW_LOCK:
+            _KNOW_CACHE.update({g: cached[g] for g in missing})
+    for g in gene_ids:
+        rows.append(cached.get(g, {"gene_id": g, "uniprot": "", "protein_name": "", "function": "",
+                                   "domains": [], "ncbi": {}, "refs": [], "organism": ""}))
+    return {"rows": rows, "summary": build_knowledge_summary(rows),
+            "total": len(results), "processed": len(rows),
+            "truncated": len(results) > len(rows)}
+
+
+@app.route("/api/knowledge/<job_id>", methods=["GET"])
+def api_knowledge(job_id):
+    job = get_job(job_id)
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    try:
+        limit = max(1, min(int(request.args.get("limit", 20)), 100))
+    except ValueError:
+        limit = 20
+    return jsonify(compute_knowledge(job, limit))
+
+
+@app.route("/api/export/knowledge/text", methods=["POST"])
+def api_export_knowledge_text():
+    payload = request.get_json(force=True, silent=True) or {}
+    job = get_job(payload.get("job_id"))
+    if not job:
+        return jsonify({"error": "任务不存在"}), 404
+    try:
+        limit = max(1, min(int(payload.get("limit", 20)), 100))
+    except (TypeError, ValueError):
+        limit = 20
+    data = compute_knowledge(job, limit)
+    lines = [data["summary"], "", "知识注释表", "=" * 60]
+    for r in data["rows"]:
+        lines.append("Gene: %s" % r.get("gene_id", ""))
+        lines.append("  UniProt: %s | Protein: %s" % (r.get("uniprot", ""), r.get("protein_name", "")))
+        lines.append("  Function: %s" % (r.get("function", "")[:600]))
+        for d in r.get("domains") or []:
+            lines.append("  Domain: %s %s (%s) - %s" % (d.get("id", ""), d.get("name", ""),
+                                                        d.get("type", ""), d.get("description", "")[:300]))
+        ncbi = r.get("ncbi") or {}
+        if ncbi:
+            lines.append("  NCBI Gene ID: %s | %s" % (ncbi.get("gene_id", ""), ncbi.get("description", "")))
+        for ref in r.get("refs") or []:
+            lines.append("  Ref: %s (%s) %s PMID:%s" % (ref.get("authors", ""), ref.get("year", ""),
+                                                         ref.get("title", ""), ref.get("pmid", "")))
+        lines.append("")
+    buf = io.BytesIO(("\n".join(lines)).encode("utf-8"))
+    return send_file(buf, as_attachment=True, download_name="%s_knowledge.txt" % job_timestamp(job),
+                     mimetype="text/plain")
 
 
 # 启动时恢复磁盘上的任务

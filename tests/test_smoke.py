@@ -6,6 +6,7 @@
 
 import os
 import sys
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,10 +70,6 @@ class PageTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()["example"], "ENSG00000139618")
 
-        r = self.client.get("/api/species/example?species=unknown_species_xyz")
-        self.assertEqual(r.status_code, 200)
-        self.assertIsNone(r.get_json()["example"])
-
     def test_jobs_list(self):
         r = self.client.get("/api/jobs")
         self.assertEqual(r.status_code, 200)
@@ -81,6 +78,11 @@ class PageTests(unittest.TestCase):
     def test_pause_unknown_job(self):
         r = self.client.post("/api/job/does-not-exist/pause")
         self.assertEqual(r.status_code, 404)
+
+    def test_v13_unknown_jobs(self):
+        for url in ("/api/summary/nope", "/api/report/nope", "/api/knowledge/nope"):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 404)
 
 
 class HelperTests(unittest.TestCase):
@@ -115,6 +117,26 @@ class HelperTests(unittest.TestCase):
     def test_job_timestamp_format(self):
         ts = gfe.job_timestamp({"timestamp": "202612010123"})
         self.assertEqual(ts, "202612010123")
+
+    def test_job_timing(self):
+        job = {"started_ts": time.time() - 10, "results": [{"gene_id": "a"}, None], "total": 3, "done": 1}
+        tm = gfe.job_timing(job)
+        self.assertGreater(tm["avg_seconds"], 0)
+        self.assertEqual(tm["remaining"], 2)
+        self.assertGreater(tm["eta_seconds"], 0)
+
+    def test_build_summary(self):
+        job = {"results": [
+            {"gene_id": "A", "pfam": "PF1 desc; PF2 d2", "panther": "PTHR1 fam", "error": ""},
+            {"gene_id": "B", "pfam": "-", "panther": "-", "error": ""},
+            {"gene_id": "C", "pfam": "-", "panther": "-", "error": "boom"},
+        ]}
+        s = gfe.build_summary(job)
+        self.assertEqual(s["total"], 3)
+        self.assertEqual(s["success"], 2)
+        self.assertEqual(s["failed"], 1)
+        self.assertEqual(s["pfam"][0]["accession"], "PF1")
+        self.assertEqual(s["unannotated"], ["B"])
 
 
 if __name__ == "__main__":

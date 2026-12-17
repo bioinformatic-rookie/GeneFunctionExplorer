@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>GeneFunctionExplorer · 基因功能注释与结构域验证</title>
+  <link rel="icon" href="/static/icon.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -163,6 +164,7 @@
               <div>
                 <h3 class="panel-title" data-i18n="result.title">结果</h3>
                 <div id="jobTime" class="job-time"></div>
+                <div id="speedInfo" class="speed-info"></div>
               </div>
               <div id="stats" class="stats" role="status"></div>
             </div>
@@ -183,6 +185,9 @@
               <button type="button" id="interproBtn" class="btn btn-accent" disabled title="需先勾选「获取 Protein/CDS 序列」并重新提交，然后勾选基因">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 3h6"></path><path d="M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3"></path></svg>
                 <span data-i18n="result.interpro">提交结构域验证</span>
+              </button>
+              <button type="button" id="reportBtn" class="btn" disabled>
+                <span data-i18n="result.report">下载技术报告</span>
               </button>
             </div>
 
@@ -265,6 +270,62 @@
             </table>
             <div id="interproEmpty" class="empty-state" hidden>
               <p data-i18n="ipr.empty">尚无验证结果。请先在结果表中勾选基因并点击「提交结构域验证」。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 结果归类总结 -->
+    <section class="summary-section" id="summary">
+      <div class="summary-inner">
+        <div class="tool-head">
+          <h2 class="section-title" data-i18n="summary.title">结果归类总结</h2>
+          <p class="section-desc" data-i18n="summary.desc">运行完成后自动把结果按 Pfam / PANTHER 结构域归类整理，可导出归类总结表格。</p>
+        </div>
+        <div class="panel">
+          <div class="toolbar">
+            <button type="button" id="exportSummaryBtn" class="btn" disabled data-i18n="summary.export">导出归类总结 Excel</button>
+          </div>
+          <div id="summaryText" class="stats"></div>
+          <div class="table-wrap">
+            <table class="data-table" id="summaryTable">
+              <thead>
+                <tr><th>分类</th><th>Accession</th><th>名称 / 描述</th><th>基因数</th><th>基因列表</th></tr>
+              </thead>
+              <tbody id="summaryBody"></tbody>
+            </table>
+            <div id="summaryEmpty" class="empty-state">
+              <p data-i18n="summary.empty">暂无归类总结。运行任务后自动生成。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 知识注释 -->
+    <section class="knowledge-section" id="knowledge">
+      <div class="knowledge-inner">
+        <div class="tool-head">
+          <h2 class="section-title" data-i18n="knowledge.title">知识注释与总结</h2>
+          <p class="section-desc" data-i18n="knowledge.desc">对接 UniProt、InterPro、NCBI、Europe PMC：查询结构域功能、介绍与参考文献，汇总成表并可导出。</p>
+        </div>
+        <div class="panel">
+          <div class="toolbar">
+            <button type="button" id="knowledgeBtn" class="btn btn-accent" disabled data-i18n="knowledge.generate">生成知识注释</button>
+            <button type="button" id="exportKnowledgeBtn" class="btn" disabled data-i18n="knowledge.export">导出知识注释文本</button>
+          </div>
+          <div id="knowledgeStatus" class="stats"></div>
+          <pre id="knowledgeSummary" class="knowledge-summary" hidden></pre>
+          <div class="table-wrap">
+            <table class="data-table" id="knowledgeTable">
+              <thead>
+                <tr><th>Gene ID</th><th>UniProt</th><th>Protein</th><th>Domain</th><th>Domain function</th><th>References</th><th>NCBI</th></tr>
+              </thead>
+              <tbody id="knowledgeBody"></tbody>
+            </table>
+            <div id="knowledgeEmpty" class="empty-state">
+              <p data-i18n="knowledge.empty">点击「生成知识注释」查询 UniProt / InterPro / NCBI。</p>
             </div>
           </div>
         </div>

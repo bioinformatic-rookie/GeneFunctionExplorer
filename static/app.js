@@ -124,6 +124,39 @@
     },
   };
 
+  Object.assign(I18N.zh, {
+    "result.report": "下载技术报告",
+    "summary.title": "结果归类总结",
+    "summary.desc": "运行完成后自动把结果按 Pfam / PANTHER 结构域归类整理，可导出归类总结表格。",
+    "summary.export": "导出归类总结 Excel",
+    "summary.empty": "暂无归类总结。运行任务后自动生成。",
+    "knowledge.title": "知识注释与总结",
+    "knowledge.desc": "对接 UniProt、InterPro、NCBI、Europe PMC：查询结构域功能、介绍与参考文献，汇总成表并可导出。",
+    "knowledge.generate": "生成知识注释",
+    "knowledge.export": "导出知识注释文本",
+    "knowledge.empty": "点击「生成知识注释」查询 UniProt / InterPro / NCBI。",
+    "timing.speed": "平均 {0}s/基因 · {1} 基因/分钟 · 剩余约 {2}",
+    "timing.done": "总耗时 {0} · 平均 {1}s/基因",
+    "summary.loaded": "归类总结：{0} 个 Pfam 归类，{1} 个 PANTHER 归类，未注释 {2}，失败 {3}",
+    "knowledge.loaded": "已处理 {0} / {1} 个基因（UniProt / InterPro / NCBI）",
+  });
+  Object.assign(I18N.en, {
+    "result.report": "Download technical report",
+    "summary.title": "Result classification summary",
+    "summary.desc": "After completion, results are grouped by Pfam / PANTHER domain; export the summary table.",
+    "summary.export": "Export summary Excel",
+    "summary.empty": "No summary yet. It is generated automatically after a run.",
+    "knowledge.title": "Knowledge annotation & summary",
+    "knowledge.desc": "Queries UniProt, InterPro, NCBI, Europe PMC for domain function, descriptions and references into one table.",
+    "knowledge.generate": "Generate knowledge annotation",
+    "knowledge.export": "Export knowledge text",
+    "knowledge.empty": "Click 'Generate knowledge annotation' to query UniProt / InterPro / NCBI.",
+    "timing.speed": "avg {0}s/gene · {1} genes/min · ETA {2}",
+    "timing.done": "total {0} · avg {1}s/gene",
+    "summary.loaded": "Summary: {0} Pfam groups, {1} PANTHER groups, {2} unannotated, {3} failed",
+    "knowledge.loaded": "Processed {0} / {1} genes (UniProt / InterPro / NCBI)",
+  });
+
   function t(key, ...args) {
     let s = (I18N[LANG] && I18N[LANG][key]) || I18N.zh[key] || key;
     if (args.length) args.forEach((a, i) => (s = s.replace("{" + i + "}", a)));
@@ -197,6 +230,18 @@
   const interproSearch = $("interproSearch");
   const interproBody = $("interproBody");
   const interproEmpty = $("interproEmpty");
+  const speedInfo = $("speedInfo");
+  const reportBtn = $("reportBtn");
+  const exportSummaryBtn = $("exportSummaryBtn");
+  const summaryText = $("summaryText");
+  const summaryBody = $("summaryBody");
+  const summaryEmpty = $("summaryEmpty");
+  const knowledgeBtn = $("knowledgeBtn");
+  const exportKnowledgeBtn = $("exportKnowledgeBtn");
+  const knowledgeStatus = $("knowledgeStatus");
+  const knowledgeSummary = $("knowledgeSummary");
+  const knowledgeBody = $("knowledgeBody");
+  const knowledgeEmpty = $("knowledgeEmpty");
   const jobControls = $("jobControls");
   const pauseBtn = $("pauseBtn");
   const resumeBtn = $("resumeBtn");
@@ -781,6 +826,7 @@
     setSubmitting(true);
     state.fetchSequences = fetchSeq;
     state.filtersBuilt = false;
+    resetResultsPanels();
     showStatus(t("st.submitted", genes.length), "warn");
     try {
       const resp = await fetch("/api/lookup", {
@@ -815,6 +861,7 @@
       state.timestamp = data.timestamp || state.timestamp;
       if (state.timestamp) jobTime.textContent = formatJobTime(state.timestamp);
       state.results = data.results || [];
+      if (data.timing) renderSpeed(data.timing);
       if (!state.filtersBuilt && state.results.length) {
         populateFilters();
         state.filtersBuilt = true;
@@ -835,12 +882,20 @@
           data.stats.failed > 0 ? "warn" : "ok"
         );
         setSubmitting(false);
+        knowledgeBtn.disabled = false;
+        reportBtn.disabled = false;
+        loadSummary(jobId);
         loadJobs();
         return;
       }
       if (data.status === "cancelled") {
         showStatus(t("st.cancelled", data.done, data.total), "warn");
         setSubmitting(false);
+        reportBtn.disabled = false;
+        if (state.results.length) {
+          knowledgeBtn.disabled = false;
+          loadSummary(jobId);
+        }
         loadJobs();
         return;
       }
@@ -1082,8 +1137,188 @@
     reader.readAsText(file);
   }
 
+  // ---------------- 测速 / 归类总结 / 知识注释 / 技术报告 ----------------
+  function formatDuration(sec) {
+    sec = Number(sec) || 0;
+    if (sec < 60) return Math.round(sec) + "s";
+    const m = Math.floor(sec / 60);
+    const s = Math.round(sec % 60);
+    if (m < 60) return `${m}m ${s}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m ${s}s`;
+  }
+
+  function renderSpeed(timing) {
+    if (!timing) {
+      speedInfo.textContent = "";
+      return;
+    }
+    if (state.jobStatus === "done" || state.jobStatus === "cancelled") {
+      speedInfo.textContent = t("timing.done", formatDuration(timing.elapsed_seconds || 0), timing.avg_seconds || 0);
+    } else {
+      speedInfo.textContent = t(
+        "timing.speed",
+        timing.avg_seconds || 0,
+        timing.genes_per_minute || 0,
+        formatDuration(timing.eta_seconds || 0)
+      );
+    }
+  }
+
+  async function loadSummary(jobId) {
+    try {
+      const resp = await fetch(`/api/summary/${jobId}`);
+      if (!resp.ok) return;
+      renderSummary(await resp.json());
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function renderSummary(s) {
+    summaryBody.innerHTML = "";
+    if (!s || !s.total) {
+      summaryEmpty.hidden = false;
+      summaryText.textContent = "";
+      exportSummaryBtn.disabled = true;
+      return;
+    }
+    summaryEmpty.hidden = true;
+    exportSummaryBtn.disabled = false;
+    summaryText.textContent = t(
+      "summary.loaded",
+      (s.pfam || []).length,
+      (s.panther || []).length,
+      (s.unannotated || []).length,
+      (s.failed_genes || []).length
+    );
+    const addRow = (kind, g) => {
+      const tr = document.createElement("tr");
+      const cells = [kind, g.accession || "", g.name || "", String(g.count || 0), (g.genes || []).join(", ")];
+      cells.forEach((c, i) => {
+        const td = document.createElement("td");
+        if (i === 1) td.className = "mono";
+        td.textContent = c;
+        tr.appendChild(td);
+      });
+      summaryBody.appendChild(tr);
+    };
+    (s.pfam || []).forEach((g) => addRow("Pfam", g));
+    (s.panther || []).forEach((g) => addRow("PANTHER", g));
+  }
+
+  async function exportSummary() {
+    if (!state.jobId) return;
+    try {
+      await postDownload("/api/export/summary/excel", { job_id: state.jobId }, "summary.xlsx");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function loadKnowledge() {
+    if (!state.jobId) return;
+    knowledgeBtn.disabled = true;
+    knowledgeStatus.textContent = "…";
+    try {
+      const resp = await fetch(`/api/knowledge/${state.jobId}?limit=20`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "failed");
+      renderKnowledge(data);
+    } catch (err) {
+      knowledgeStatus.textContent = "error: " + err.message;
+    }
+    knowledgeBtn.disabled = false;
+  }
+
+  function renderKnowledge(data) {
+    const rows = data.rows || [];
+    knowledgeBody.innerHTML = "";
+    for (const r of rows) {
+      const tr = document.createElement("tr");
+      const domains = (r.domains || []).map((d) => `${d.id || ""} ${d.name || ""} (${d.type || ""})`).join("; ");
+      const funcs = (r.domains || []).map((d) => d.description || "").filter(Boolean).join(" ");
+      const refs = (r.refs || [])
+        .map((x) => `${x.year || ""} ${x.title || ""}${x.pmid ? " (PMID:" + x.pmid + ")" : ""}`)
+        .join("; ");
+      const ncbi = r.ncbi ? `${r.ncbi.gene_id || ""} ${r.ncbi.description || ""}` : "";
+      const cells = [
+        r.gene_id || "",
+        r.uniprot || "",
+        r.protein_name || "",
+        domains,
+        (funcs || r.function || "").slice(0, 400),
+        refs,
+        ncbi,
+      ];
+      cells.forEach((c, i) => {
+        const td = document.createElement("td");
+        if (i === 0 || i === 1) td.className = "mono";
+        td.textContent = c;
+        tr.appendChild(td);
+      });
+      knowledgeBody.appendChild(tr);
+    }
+    knowledgeEmpty.hidden = rows.length > 0;
+    exportKnowledgeBtn.disabled = rows.length === 0;
+    knowledgeSummary.hidden = !data.summary;
+    knowledgeSummary.textContent = data.summary || "";
+    knowledgeStatus.textContent =
+      t("knowledge.loaded", data.processed || rows.length, data.total || rows.length) +
+      (data.truncated ? " (truncated)" : "");
+  }
+
+  async function exportKnowledge() {
+    if (!state.jobId) return;
+    try {
+      await postDownload("/api/export/knowledge/text", { job_id: state.jobId, limit: 20 }, "knowledge.txt");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  async function downloadReport() {
+    if (!state.jobId) return;
+    try {
+      const resp = await fetch(`/api/report/${state.jobId}`);
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const blob = await resp.blob();
+      const name = filenameFromResponse(resp, "report.txt");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function resetResultsPanels() {
+    summaryBody.innerHTML = "";
+    summaryText.textContent = "";
+    summaryEmpty.hidden = false;
+    exportSummaryBtn.disabled = true;
+    knowledgeBody.innerHTML = "";
+    knowledgeSummary.hidden = true;
+    knowledgeSummary.textContent = "";
+    knowledgeStatus.textContent = "";
+    knowledgeEmpty.hidden = false;
+    knowledgeBtn.disabled = true;
+    exportKnowledgeBtn.disabled = true;
+    reportBtn.disabled = true;
+    speedInfo.textContent = "";
+  }
+
   // ---------------- 事件绑定 ----------------
   submitBtn.addEventListener("click", submitLookup);
+  reportBtn.addEventListener("click", downloadReport);
+  exportSummaryBtn.addEventListener("click", exportSummary);
+  knowledgeBtn.addEventListener("click", loadKnowledge);
+  exportKnowledgeBtn.addEventListener("click", exportKnowledge);
   langToggle.addEventListener("click", () => setLang(LANG === "zh" ? "en" : "zh"));
   pauseBtn.addEventListener("click", pauseJob);
   resumeBtn.addEventListener("click", () => resumeJob(state.jobId));
@@ -1184,6 +1419,7 @@
 
   // ---------------- 初始化 ----------------
   applyLang();
+  resetResultsPanels();
   renderTable();
   updateButtons();
   updateJobControls(null);
